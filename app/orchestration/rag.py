@@ -1,4 +1,6 @@
-"""Document answers: retrieve -> extract claims (LLM) -> precedence (code) -> compose (LLM).
+"""Document facts: retrieve -> extract claims (LLM) -> precedence (code).
+
+The policy agent calls this through its search_policy tool and writes the answer itself.
 
 Restricted documents are excluded before retrieval scoring, so their text can
 never reach either LLM call. Each call's corpus text is kept under the budget
@@ -6,7 +8,6 @@ here, and the LLM client re-checks the count before sending.
 """
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
 from datetime import date
@@ -63,12 +64,6 @@ class FactSet:
     @property
     def empty(self) -> bool:
         return not self.facts
-
-
-@dataclass
-class Answer:
-    text: str
-    citations: list[dict]
 
 
 class RagEngine:
@@ -166,74 +161,6 @@ class RagEngine:
         return FactSet(facts=facts, unanswered=str(out.get("unanswered") or "").strip(),
                        sources_used=len(sources), corpus_tokens=corpus_token_count(blocks))
 
-    # ------------------------------------------------------------------ answer
-    def compose(self, *, question: str, facts: FactSet, requester: Employee, today: date,
-                reference_date: date, tool_data: Optional[list[dict]], deadline: Optional[float],
-                request_id: str) -> Answer:
-        fact_blocks = self._fact_blocks(facts)
-        context = {
-            "today": today.isoformat(),
-            "reference_date": reference_date.isoformat(),
-            "employee": {"employee_id": requester.employee_id, "region": requester.region,
-                         "level": requester.level, "join_date": requester.join_date,
-                         "years_of_service_today": _years_between(date.fromisoformat(requester.join_date), today)},
-        }
-        user = f"QUESTION: {question}\nCONTEXT: {json.dumps(context)}\n"
-        if facts.unanswered:
-            # extractor output is corpus-derived: it travels as a counted corpus block, capped
-            fact_blocks = fact_blocks + [json.dumps({"unanswered": facts.unanswered[:300]})]
-            if corpus_token_count(fact_blocks) > self.max_corpus_tokens:
-                fact_blocks = fact_blocks[:-1]
-        if tool_data:
-            user += f"TOOL RESULTS (structured database records): {json.dumps(tool_data, default=str)}\n"
-        user += ("FACTS are in <documents> below, one JSON object per fact; a final {\"unanswered\": ...} "
-                 "object, if present, lists what the documents do not cover.")
-        try:
-            if self.llm is None:
-                raise LLMError("no LLM configured")
-            out = self.llm.complete_json(purpose="compose_answer", system=prompts.COMPOSE_SYSTEM, user=user,
-                                         schema=prompts.COMPOSE_SCHEMA, corpus_blocks=fact_blocks,
-                                         deadline=deadline, request_id=request_id, max_tokens=8000)
-            text = str(out.get("answer") or "").strip()
-            used = {str(x).strip() for x in out.get("used_facts") or []}
-            if not text:
-                raise LLMError("empty answer")
-        except LLMError as exc:
-            log.warning("compose failed; using template answer", extra={
-                "request_id": request_id, "error": str(exc)[:200],
-                "cause": type(exc.__cause__).__name__ if exc.__cause__ else ""})
-            text, used = self._template_answer(facts), {f.fact_id for f in facts.facts}
-        # Cite exactly the facts the answer used; a conflict fact cites every side of the conflict.
-        chosen = [f for f in facts.facts if f.fact_id in used] or facts.facts
-        return Answer(text=text, citations=_citations(chosen))
-
-    def _fact_blocks(self, facts: FactSet) -> list[str]:
-        blocks: list[str] = []
-        for f in facts.facts:
-            candidate = blocks + [json.dumps(f.to_prompt(), ensure_ascii=False)]
-            if corpus_token_count(candidate) > self.max_corpus_tokens:
-                log.warning("fact dropped to stay within corpus budget", extra={"rule": f.rule})
-                continue
-            blocks = candidate
-        return blocks
-
-    @staticmethod
-    def _template_answer(facts: FactSet) -> str:
-        lines = []
-        for f in facts.facts:
-            if f.status == "conflict":
-                parts = "; ".join(f"{c.doc.title} says {c.value}" for c in f.claims)
-                lines.append(f"The documents conflict on this point: {parts}.")
-            elif f.status == "upcoming":
-                c = f.claims[0]
-                lines.append(f"Upcoming change from {c.doc.effective_date.isoformat()}: {c.statement} ({c.doc.title}).")
-            else:
-                c = f.claims[0]
-                lines.append(f"{c.statement} ({c.doc.title}).")
-        if facts.unanswered:
-            lines.append(f"The documents do not cover: {facts.unanswered}. Please contact the HR team for that part.")
-        return " ".join(lines)
-
 
 def _dedupe(claims: list[Claim]) -> list[Claim]:
     seen, out = set(), []
@@ -245,7 +172,7 @@ def _dedupe(claims: list[Claim]) -> list[Claim]:
     return out
 
 
-def _citations(facts: list[Fact]) -> list[dict]:
+def citations(facts: list[Fact]) -> list[dict]:
     seen, out = set(), []
     for f in facts:
         for doc_id, locator in f.citations():
@@ -253,7 +180,3 @@ def _citations(facts: list[Fact]) -> list[dict]:
                 seen.add((doc_id, locator))
                 out.append({"doc_id": doc_id, "locator": locator})
     return out
-
-
-def _years_between(start: date, end: date) -> float:
-    return round((end - start).days / 365.25, 2)

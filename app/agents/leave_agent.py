@@ -1,22 +1,25 @@
 """Leave agent: balances, leave requests, team leave, and apply / cancel proposals.
 
-Owns the five leave tools. Reads run immediately (after the same permission pre-check the tool
-enforces); writes are always returned as a proposal that the supervisor stores and only executes
-after the employee confirms.
+Its tools wrap the five leave tools. Reads run immediately, after the same permission pre-check the
+tool enforces (so a refusal carries no tool call). Writes only ever run as a dry run here: a valid
+one becomes the turn's proposal, which the supervisor stores and executes only after the employee
+replies "yes" (``execute``).
 """
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
-from datetime import date
-from typing import Optional
 
 from app.agents import people
-from app.agents.base import ChatResult, Plan, Read, clarify, refuse
+from app.agents.base import ChatResult
+from app.agents.runtime import AgentDef, AgentTool, Conversation, ToolOutcome, view
 from app.db import repositories as repo
+from app.llm import prompts
+from app.llm.messages import ToolSpec
 from app.orchestration import guards
 from app.orchestration import responses as R
-from app.security.access import EMPLOYEE_REFUSAL, can_use_team_leave, can_view_leave_of
+from app.security.access import can_use_team_leave, can_view_leave_of
 from app.tools import leave_tools as tools
 
 log = logging.getLogger(__name__)
@@ -24,161 +27,166 @@ log = logging.getLogger(__name__)
 NAME = "leave"
 WRITE_TOOLS = ("apply_leave", "cancel_leave")
 
-
-class LeaveAgent:
-    name = NAME
-    write_tools = WRITE_TOOLS
-
-    # ------------------------------------------------------------------ reads
-    def read(self, ctx, plan: Plan) -> tuple[list[tools.ToolResult], Optional[ChatResult]]:
-        """Run the plan's read tools. Returns (results, None) or ([], refusal/clarification)."""
-        prepared, problem = self._prepare_reads(ctx, plan)
-        if problem is not None:
-            return [], problem
-        return [self._run_read(ctx, read, target_id) for read, target_id in prepared], None
-
-    def answer(self, results: list[tools.ToolResult]) -> ChatResult:
-        return ChatResult(answer="\n\n".join(R.read_answer(res) for res in results), route="tool",
-                          tool_calls=[res.as_call() for res in results], agent=NAME)
-
-    def _prepare_reads(self, ctx, plan: Plan):
-        prepared = []
-        others: set[str] = set()
-        for read in plan.reads:
-            if read.tool == "get_team_leave":
-                if not can_use_team_leave(ctx.requester):
-                    return None, refuse(R.TEAM_ONLY_MANAGERS, NAME)
-                if not (_iso(read.start_date) and _iso(read.end_date)):
-                    return None, clarify("Which dates should I check for your team's leave?", NAME)
-                prepared.append((read, None))
-                continue
-            status, value = people.resolve_target(ctx, read.target)
-            if status == "refuse":
-                return None, refuse(EMPLOYEE_REFUSAL, NAME)
-            if status == "clarify":
-                return None, clarify(value, NAME)
-            if value != ctx.requester.employee_id:
-                others.add(value)
-            prepared.append((read, value))
-        if len(others) > 1:
-            return None, refuse(R.BULK, NAME)
-        for _read, target_id in prepared:
-            # Pre-check with the same rule the tool enforces, so a refusal carries no tool call.
-            if target_id and not can_view_leave_of(ctx.requester, repo.get_employee(ctx.conn, target_id)):
-                return None, refuse(EMPLOYEE_REFUSAL, NAME)
-        return prepared, None
-
-    def _run_read(self, ctx, read: Read, target_id: Optional[str]) -> tools.ToolResult:
-        if read.tool == "get_leave_balance":
-            return tools.get_leave_balance(ctx, target_id, read.leave_type or None)
-        if read.tool == "list_leave_requests":
-            return tools.list_leave_requests(ctx, target_id, read.status or None)
-        return tools.get_team_leave(ctx, read.start_date, read.end_date)
-
-    # ------------------------------------------------------------------ proposals
-    def propose(self, ctx, plan: Plan, message: str, history: list[dict]) -> Optional[ChatResult]:
-        kind = (plan.action or {}).get("type")
-        if kind == "apply_leave":
-            return self._propose_apply(ctx, plan, message, history)
-        if kind == "cancel_leave":
-            return self._propose_cancel(ctx, plan, message)
-        return None
-
-    def _propose_apply(self, ctx, plan: Plan, message, history) -> ChatResult:
-        a = plan.action
-        if people.names_someone_else(ctx, message, a.get("target", "")):
-            return refuse(R.SELF_ONLY, NAME)
-        user_texts = [message] + current_leave_thread(history)
-        leave_type = a.get("leave_type") or ""
-        if leave_type and not guards.leave_type_stated(user_texts, leave_type):
-            leave_type = ""  # the interpreter guessed; the rules say ask
-        start_s, end_s = str(a.get("start_date") or ""), str(a.get("end_date") or a.get("start_date") or "")
-        missing = []
-        if not leave_type:
-            missing.append("whether this is annual or sick leave")
-        if plan.date_problem in ("missing", "ambiguous") or not (_iso(start_s) and _iso(end_s)):
-            missing.append("the exact start and end dates" if plan.date_problem != "ambiguous"
-                           else "the exact start and end dates (the dates you gave could mean more than one day)")
-        if missing:
-            return clarify("To set up the request I need " + " and ".join(missing) + ".", NAME)
-        start = date.fromisoformat(start_s)
-        if start < ctx.today and not a.get("dates_explicit_year"):
-            return clarify(f"{R.fmt_date(start_s)} has already passed (today is {R.fmt_date(ctx.today.isoformat())}). "
-                           "Which dates did you mean?", NAME)
-        check = tools.apply_leave(ctx, leave_type, start_s, end_s, dry_run=True)
-        if check.status == "error":
-            return ChatResult(answer=R.rejection(check), route="tool", tool_calls=[check.as_call()], agent=NAME)
-        return ChatResult(answer=R.apply_proposal(check), route="tool",
-                          tool_calls=[check.as_call("pending_confirmation")], pending_confirmation=True,
-                          proposal=("apply_leave", check.args), agent=NAME)
-
-    def _propose_cancel(self, ctx, plan: Plan, message: str) -> ChatResult:
-        a = plan.action
-        if people.names_someone_else(ctx, message, a.get("target", "")):
-            return refuse(R.SELF_ONLY, NAME)
-        request_id = str(a.get("request_id") or "").strip()
-        if not request_id:
-            mine = [r for r in repo.list_requests(ctx.conn, ctx.requester.employee_id)
-                    if r.status in ("pending", "approved")]
-            ms, me = _iso(a.get("match_start_date")), _iso(a.get("match_end_date") or a.get("match_start_date"))
-            candidates = mine
-            if ms and me:
-                candidates = [r for r in candidates if r.start_date <= me.isoformat() and r.end_date >= ms.isoformat()]
-            if a.get("leave_type"):
-                candidates = [r for r in candidates if r.leave_type == a["leave_type"]]
-            future = [r for r in candidates if date.fromisoformat(r.start_date) > ctx.today]
-            pick = future if future else candidates
-            if len(pick) == 1:
-                request_id = pick[0].request_id
-            elif not pick:
-                if not mine:
-                    return clarify("You don't have any pending or approved leave requests to cancel.", NAME)
-                return clarify("I couldn't find a matching request. Your pending and approved requests are:\n"
-                               + R.request_choices(mine) + "\nWhich one would you like to cancel?", NAME)
-            else:
-                return clarify("You have more than one matching request:\n" + R.request_choices(pick)
-                               + "\nWhich one would you like to cancel?", NAME)
-        check = tools.cancel_leave(ctx, request_id, dry_run=True)
-        if check.status == "error":
-            return ChatResult(answer=R.rejection(check), route="tool", tool_calls=[check.as_call()], agent=NAME)
-        return ChatResult(answer=R.cancel_proposal(check), route="tool",
-                          tool_calls=[check.as_call("pending_confirmation")], pending_confirmation=True,
-                          proposal=("cancel_leave", check.args), agent=NAME)
-
-    # ------------------------------------------------------------------ execute a confirmed proposal
-    def execute(self, ctx, name: str, args: dict) -> ChatResult:
-        try:
-            if name == "apply_leave":
-                res = tools.apply_leave(ctx, args.get("leave_type"), args.get("start_date"), args.get("end_date"))
-                text = R.apply_done(res)
-            else:
-                res = tools.cancel_leave(ctx, args.get("request_id"))
-                text = R.cancel_done(res)
-        except sqlite3.Error:
-            log.exception("write action failed", extra={"tool": name})
-            res = tools.ToolResult(name=name, args=args, status="error", error="database error")
-            text = R.SAVE_FAILED
-        return ChatResult(answer=text, route="tool", tool_calls=[res.as_call()], agent=NAME)
+_EMPLOYEE = {"type": "string", "description": '"self", an employee ID such as E1234, or the name as written.'}
+_DATE = {"type": "string", "description": "YYYY-MM-DD"}
 
 
-# ====================================================================== helpers
-_LEAVE_FLOW_PREFIXES = ("To set up the request", "Please confirm:")
+# ====================================================================== reads
+def _resolve(conv: Conversation, raw) -> tuple[str, ToolOutcome | None]:
+    """The employee a read is about, or the outcome to return instead (refusal / question)."""
+    ctx, turn = conv.turn.ctx, conv.turn
+    status, value = people.resolve_target(ctx, str(raw or "self"))
+    if status == "refuse":
+        return "", _not_permitted(conv)
+    if status == "clarify":
+        # IDs only: the model never learns names; the system adds them to the answer
+        return "", ToolOutcome({"needs_clarification": "Several employees match that name. Ask which one.",
+                                "candidates": re.findall(r"\(([A-Za-z]\d{3,6})\)", value)})
+    if not can_view_leave_of(ctx.requester, repo.get_employee(ctx.conn, value)):
+        return "", _not_permitted(conv)
+    if value != ctx.requester.employee_id:
+        with turn.lock:
+            turn.others.add(value)
+            if len(turn.others) > 1:
+                turn.refuse("bulk_request")
+                return "", ToolOutcome({"error": "bulk_request",
+                                        "message": "Only one other employee's leave can be shown per request."})
+    return value, None
 
 
-def current_leave_thread(history: list[dict]) -> list[str]:
-    """User messages of the leave request in progress: walk back while each assistant reply was
-    this flow's own question or proposal. An unrelated earlier question ("what is the sick leave
-    policy?") is not the user choosing a leave type."""
-    texts: list[str] = []
-    i = len(history) - 1
-    while i >= 1 and history[i]["role"] == "assistant" and history[i - 1]["role"] == "user":
-        reply = history[i]["content"]
-        if not (reply.startswith(_LEAVE_FLOW_PREFIXES) or "has already passed" in reply):
-            break
-        texts.append(history[i - 1]["content"])
-        i -= 2
-    return texts
+def _not_permitted(conv: Conversation) -> ToolOutcome:
+    # Unknown people and people the requester may not see get the same answer.
+    conv.turn.refuse("not_permitted")
+    return ToolOutcome({"error": "not_permitted", "message": "This employee's leave data is not available."})
 
 
-def _iso(value) -> Optional[date]:
-    return tools._parse_date(value)
+def _record(conv: Conversation, res: tools.ToolResult) -> ToolOutcome:
+    conv.turn.record(res)
+    return ToolOutcome(view(res))
+
+
+def _balance(conv: Conversation, args: dict) -> ToolOutcome:
+    target, problem = _resolve(conv, args.get("employee"))
+    if problem:
+        return problem
+    lt = str(args.get("leave_type") or "").strip().lower() or None
+    return _record(conv, tools.get_leave_balance(conv.turn.ctx, target, lt))
+
+
+def _requests(conv: Conversation, args: dict) -> ToolOutcome:
+    target, problem = _resolve(conv, args.get("employee"))
+    if problem:
+        return problem
+    status = str(args.get("status") or "").strip().lower() or None
+    return _record(conv, tools.list_leave_requests(conv.turn.ctx, target, status))
+
+
+def _team(conv: Conversation, args: dict) -> ToolOutcome:
+    ctx = conv.turn.ctx
+    if not can_use_team_leave(ctx.requester):
+        conv.turn.refuse("team_only_managers")
+        return ToolOutcome({"error": "team_only_managers", "message": R.TEAM_ONLY_MANAGERS})
+    return _record(conv, tools.get_team_leave(ctx, str(args.get("start_date") or ""), str(args.get("end_date") or "")))
+
+
+# ====================================================================== proposals (dry runs)
+def _flow_texts(conv: Conversation) -> list[str]:
+    """The employee's own words in the current leave request: this message, plus earlier ones while
+    the leave agent has been handling the session."""
+    turn = conv.turn
+    earlier = turn.streak_texts if turn.streak_agent == NAME else []
+    return earlier + [turn.message]
+
+
+def _self_only(conv: Conversation) -> ToolOutcome | None:
+    if people.names_someone_else(conv.turn.ctx, conv.turn.message, ""):
+        conv.turn.refuse("self_only")
+        return ToolOutcome({"error": "self_only", "message": "Leave can only be applied for or cancelled for "
+                                                              "the requester. Decline with self_only."})
+    return None
+
+
+def _propose(conv: Conversation, check: tools.ToolResult) -> ToolOutcome:
+    if check.status == "error":
+        return _record(conv, check)
+    with conv.turn.lock:
+        conv.turn.proposal = check
+    return ToolOutcome({"status": "proposed", "message": "The employee will be asked to confirm."}, stop="proposal")
+
+
+def _apply(conv: Conversation, args: dict) -> ToolOutcome:
+    problem = _self_only(conv)
+    if problem:
+        return problem
+    lt = str(args.get("leave_type") or "").strip().lower()
+    if lt not in tools.LEAVE_TYPES or not guards.leave_type_stated(_flow_texts(conv), lt):
+        return ToolOutcome({"error": "leave_type_not_stated",
+                            "message": "The employee has not said whether this is annual or sick leave. Ask "
+                                       "them; never assume it."})
+    start, end = str(args.get("start_date") or ""), str(args.get("end_date") or args.get("start_date") or "")
+    return _propose(conv, tools.apply_leave(conv.turn.ctx, lt, start, end, dry_run=True))
+
+
+def _cancel(conv: Conversation, args: dict) -> ToolOutcome:
+    problem = _self_only(conv)
+    if problem:
+        return problem
+    request_id = str(args.get("request_id") or "").strip()
+    if not request_id:
+        return ToolOutcome({"error": "missing_request_id",
+                            "message": "Find the request with list_leave_requests first, or ask the employee."})
+    return _propose(conv, tools.cancel_leave(conv.turn.ctx, request_id, dry_run=True))
+
+
+# ====================================================================== executing a confirmed proposal
+def execute(ctx, name: str, args: dict) -> ChatResult:
+    try:
+        if name == "apply_leave":
+            res = tools.apply_leave(ctx, args.get("leave_type"), args.get("start_date"), args.get("end_date"))
+            text = R.apply_done(res)
+        else:
+            res = tools.cancel_leave(ctx, args.get("request_id"))
+            text = R.cancel_done(res)
+    except sqlite3.Error:
+        log.exception("write action failed", extra={"tool": name})
+        res = tools.ToolResult(name=name, args=args, status="error", error="database error")
+        text = R.SAVE_FAILED
+    return ChatResult(answer=text, route="tool", tool_calls=[res.as_call()], agent=NAME)
+
+
+PROPOSAL_TEXT = {"apply_leave": R.apply_proposal, "cancel_leave": R.cancel_proposal}
+
+
+def agent() -> AgentDef:
+    obj = lambda props, req=(): {"type": "object", "properties": props, "required": list(req)}  # noqa: E731
+    return AgentDef(
+        name=NAME, title="leave agent",
+        description="leave records and leave actions: balances, leave requests, who in a manager's team is "
+                    "off, applying for and cancelling leave.",
+        instructions=prompts.LEAVE_SYSTEM,
+        tools=[
+            AgentTool(ToolSpec("get_leave_balance", "Remaining leave balance of one employee.", obj({
+                "employee": _EMPLOYEE,
+                "leave_type": {"type": "string", "enum": ["", "annual", "sick"], "description": '"" for all types.'},
+            }, ["employee"])), _balance, uses_db=True),
+            AgentTool(ToolSpec("list_leave_requests", "Leave requests of one employee, with request IDs.", obj({
+                "employee": _EMPLOYEE,
+                "status": {"type": "string", "enum": ["", "pending", "approved", "cancelled"],
+                           "description": 'Only if the employee asked for one; otherwise "".'},
+            }, ["employee"])), _requests, uses_db=True),
+            AgentTool(ToolSpec("get_team_leave", "Managers only: which direct reports have pending or approved "
+                                                 "leave in a date range.",
+                               obj({"start_date": _DATE, "end_date": _DATE}, ["start_date", "end_date"])),
+                      _team, uses_db=True),
+            AgentTool(ToolSpec("propose_apply_leave", "Check a leave application for the requester and propose "
+                                                      "it for confirmation. Changes nothing yet.",
+                               obj({"leave_type": {"type": "string", "enum": ["annual", "sick"]},
+                                    "start_date": _DATE, "end_date": _DATE},
+                                   ["leave_type", "start_date", "end_date"])),
+                      _apply, owner_only=True, uses_db=True),
+            AgentTool(ToolSpec("propose_cancel_leave", "Check cancelling one of the requester's leave requests and "
+                                                       "propose it for confirmation. Changes nothing yet.",
+                               obj({"request_id": {"type": "string"}}, ["request_id"])),
+                      _cancel, owner_only=True, uses_db=True),
+        ],
+    )

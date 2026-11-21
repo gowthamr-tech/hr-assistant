@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app, initialise
 from app.state import STATE
-from tests.fakes import ScriptedRouter, make_client
+from tests.fakes import ScriptedAgents, make_client
 
 ROUTES = {"rag", "tool", "hybrid", "clarify", "no_answer", "refuse"}
 
@@ -53,7 +53,7 @@ class Chat:
 @pytest.fixture
 def chat_factory(settings, kb):
     def make(rules: dict, default=None, **provider_kw) -> Chat:
-        llm, provider = make_client(ScriptedRouter(rules, default), **provider_kw)
+        llm, provider = make_client(ScriptedAgents(rules, default), **provider_kw)
         initialise(settings, llm=llm, kb=kb)
         assert STATE.ready
         return Chat(TestClient(app), provider)

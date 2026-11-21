@@ -168,11 +168,12 @@ def claim_session(conn: sqlite3.Connection, session_id: str, employee_id: str) -
     return row["employee_id"]
 
 
-def add_turn(conn: sqlite3.Connection, session_id: str, role: str, content: str) -> None:
-    conn.execute(
+def add_turn(conn: sqlite3.Connection, session_id: str, role: str, content: str) -> int:
+    cur = conn.execute(
         "INSERT INTO assistant_turns (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
         (session_id, role, content, _now_iso()),
     )
+    return int(cur.lastrowid)
 
 
 def recent_turns(conn: sqlite3.Connection, session_id: str, limit: int = 6) -> list[dict]:
@@ -181,6 +182,29 @@ def recent_turns(conn: sqlite3.Connection, session_id: str, limit: int = 6) -> l
         (session_id, limit),
     ).fetchall()
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+
+def user_messages_since(conn: sqlite3.Connection, session_id: str, turn_id: int, limit: int = 6) -> list[str]:
+    rows = conn.execute(
+        "SELECT content FROM assistant_turns WHERE session_id = ? AND role = 'user' AND id >= ? "
+        "ORDER BY id DESC LIMIT ?", (session_id, turn_id, limit),
+    ).fetchall()
+    return [r["content"] for r in reversed(rows)]
+
+
+# ---------------------------------------------------------------- active agent per session
+def get_session_agent(conn: sqlite3.Connection, session_id: str) -> Optional[dict]:
+    """The agent that answered the session's last turn, and the user turn where its streak began."""
+    row = conn.execute("SELECT agent, since_turn FROM assistant_session_agents WHERE session_id = ?",
+                       (session_id,)).fetchone()
+    return {"agent": row["agent"], "since_turn": row["since_turn"]} if row else None
+
+
+def set_session_agent(conn: sqlite3.Connection, session_id: str, agent: str, since_turn: int) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO assistant_session_agents (session_id, agent, since_turn, updated_at) "
+        "VALUES (?, ?, ?, ?)", (session_id, agent, since_turn, _now_iso()),
+    )
 
 
 # ---------------------------------------------------------------- pending actions
@@ -234,6 +258,8 @@ def purge_expired(conn: sqlite3.Connection, retention_days: int, pending_ttl_min
             counts["sessions"] = conn.execute(
                 "DELETE FROM assistant_sessions WHERE created_at < ? AND session_id NOT IN "
                 "(SELECT DISTINCT session_id FROM assistant_turns)", (cutoff,)).rowcount
+            conn.execute("DELETE FROM assistant_session_agents WHERE session_id NOT IN "
+                         "(SELECT session_id FROM assistant_sessions)")
     except BaseException:
         conn.execute("ROLLBACK")
         raise

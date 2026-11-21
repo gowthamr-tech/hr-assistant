@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
     created_at   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assistant_turns_session ON assistant_turns(session_id, id);
+CREATE TABLE IF NOT EXISTS assistant_session_agents (
+    session_id   TEXT PRIMARY KEY,
+    agent        TEXT NOT NULL,
+    since_turn   INTEGER NOT NULL,
+    updated_at   TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS assistant_pending_actions (
     session_id   TEXT PRIMARY KEY,
     employee_id  TEXT NOT NULL,

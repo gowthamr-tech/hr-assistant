@@ -1,7 +1,7 @@
 """Resolving the people a message refers to, limited to who the requester may see.
 
-Shared by the supervisor (history redaction), the leave agent (read targets, self-only writes)
-and the policy agent (redacting the employee's words before they reach the composer).
+Shared by the supervisor (history redaction, names in answers), the leave agent (read targets,
+self-only writes) and the policy agent (redacting the employee's words before document search).
 """
 from __future__ import annotations
 
@@ -58,3 +58,24 @@ def names_someone_else(ctx, message: str, target: str) -> bool:
         if emp_id.upper() != ctx.requester.employee_id:
             return True
     return NAMES.mentions_other_than(message, ctx.requester.employee_id)
+
+
+_ID_IN_TEXT = re.compile(r"(?<![\w(-])([Ee]\d{3,6})\b")
+
+
+def add_names(ctx, text: str) -> str:
+    """Models only ever see employee IDs. In the final answer, "E201" becomes "Ravi Kumar (E201)" for
+    the people the requester may see (not the requester), unless the ID is already in brackets."""
+    visible = visible_ids(ctx) - {ctx.requester.employee_id}
+    names: dict[str, str] = {}
+
+    def sub(m: re.Match) -> str:
+        emp_id = m.group(1).upper()
+        if emp_id not in visible:
+            return m.group(0)
+        if emp_id not in names:
+            e = repo.get_employee(ctx.conn, emp_id)
+            names[emp_id] = e.full_name if e else ""
+        return f"{names[emp_id]} ({emp_id})" if names[emp_id] else m.group(0)
+
+    return _ID_IN_TEXT.sub(sub, text or "")

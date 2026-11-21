@@ -10,15 +10,29 @@ from app.llm.tokens import count_tokens
 from app.orchestration.rag import RagEngine
 from app.retrieval.index import HybridIndex
 from tests.conftest import employee
-from tests.fakes import make_client, plan
+from app.llm.messages import AssistantMessage, ToolCall, ToolResultMessage, UserMessage
+from tests.fakes import ScriptedAgents, make_client, policy
+from tests.integration.conftest import chat_factory  # noqa: F401  (fixture)
 
 
 def test_client_refuses_over_budget():
-    client, provider = make_client(lambda m: plan())
+    client, provider = make_client(ScriptedAgents({}))
     blocks = ["leave " * 3100]
     with pytest.raises(CorpusBudgetExceeded):
         client.complete_json(purpose="t", system="s", user="u", schema={}, corpus_blocks=blocks)
     assert provider.calls == []  # nothing was sent
+
+
+def test_agent_call_refused_when_corpus_tool_results_exceed_budget():
+    client, provider = make_client(ScriptedAgents({}))
+    messages = [UserMessage("q"), AssistantMessage(tool_calls=[ToolCall("c1", "search_policy", {})]),
+                ToolResultMessage("c1", "search_policy", "leave " * 3100, corpus=True)]
+    with pytest.raises(CorpusBudgetExceeded):
+        client.chat(purpose="t", system="s", messages=messages, tools=[])
+    assert provider.calls == []
+    # the same text, not corpus-derived, is not counted
+    messages[-1] = ToolResultMessage("c1", "get_leave_balance", "leave " * 3100)
+    client.chat(purpose="t", system="You are the triage agent", messages=messages, tools=[])
 
 
 def test_client_counts_with_cl100k():
@@ -41,16 +55,11 @@ def test_selection_stays_within_budget_on_large_corpus(conn):
     assert corpus_token_count([s.render() for s in sources]) <= 3000
 
 
-def test_every_call_in_a_chat_is_logged_and_within_budget(conn, kb, caplog):
-    client, provider = make_client(lambda m: plan(search_query="How many volunteer days do I get?"))
-    engine = RagEngine(kb, client, 3000)
+def test_every_call_in_a_chat_is_logged_and_within_budget(chat_factory, caplog):
+    chat = chat_factory({"volunteer": policy("How many volunteer days do I get?")})
     caplog.set_level("INFO")
-    facts = engine.gather_facts(question="volunteer days", queries=["volunteer days"],
-                                requester=employee(conn, "E201"), reference_date=date(2026, 10, 16),
-                                today=date(2026, 10, 16), deadline=None, request_id="r1")
-    engine.compose(question="volunteer days", facts=facts, requester=employee(conn, "E201"),
-                   today=date(2026, 10, 16), reference_date=date(2026, 10, 16), tool_data=None,
-                   deadline=None, request_id="r1")
+    chat.send("E201", "How many volunteer days do I get?")
     llm_logs = [r for r in caplog.records if getattr(r, "event", "") == "llm_call"]
-    assert [r.purpose for r in llm_logs] == ["extract_claims", "compose_answer"]
-    assert all(0 < r.corpus_tokens <= 3000 for r in llm_logs)
+    assert [r.purpose for r in llm_logs] == ["agent:triage", "agent:policy", "extract_claims", "agent:policy"]
+    assert all(r.corpus_tokens <= 3000 for r in llm_logs)
+    assert llm_logs[2].corpus_tokens > 0 and llm_logs[3].corpus_tokens > 0  # facts count as corpus

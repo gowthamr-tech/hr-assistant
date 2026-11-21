@@ -4,6 +4,11 @@ Corpus-derived text (retrieved chunks, facts extracted from them) can only
 enter a prompt through `corpus_blocks`. The client counts those tokens with
 cl100k_base immediately before sending, refuses to send if the count exceeds
 the budget, and logs the count for every call.
+
+Two kinds of call:
+- ``complete_json``: one prompt in, one schema-valid JSON object out (the claim extractor).
+- ``chat``: an agent turn with native tool calling. Corpus-derived tool results are flagged
+  (``ToolResultMessage.corpus``) and counted against the same budget before every call.
 """
 from __future__ import annotations
 
@@ -13,9 +18,11 @@ import logging
 import os
 import re
 import time
-from typing import Optional, Protocol
+from typing import Optional, Protocol, Sequence
 
 from app.config import Settings
+from app.llm.messages import (AssistantMessage, Message, ToolCall, ToolResultMessage, ToolSpec, UserMessage,
+                              new_call_id)
 from app.llm.tokens import count_tokens
 
 log = logging.getLogger(__name__)
@@ -37,6 +44,9 @@ class Provider(Protocol):
 
     def complete(self, *, system: str, user: str, schema: dict, model: str, max_tokens: int,
                  timeout: float) -> str: ...
+
+    def chat(self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec], tool_choice: str,
+             model: str, max_tokens: int, timeout: float) -> AssistantMessage: ...
 
 
 SOURCES_OPEN = "<documents>"
@@ -107,6 +117,72 @@ class LLMClient:
                 "status": status, "request_id": request_id})
 
 
+    def chat(self, *, purpose: str, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec],
+             tool_choice: str = "auto", router: bool = False, max_tokens: int = 4000,
+             deadline: Optional[float] = None, request_id: str = "") -> AssistantMessage:
+        """One agent step with native tool calling. Returns the model's text and/or tool calls."""
+        corpus_tokens = sum(count_tokens(m.content) for m in messages
+                            if isinstance(m, ToolResultMessage) and m.corpus)
+        model = self.router_model if router else self.model
+        if corpus_tokens > self.max_corpus_tokens:
+            log.error("llm call blocked: corpus budget exceeded", extra={
+                "event": "llm_call", "purpose": purpose, "corpus_tokens": corpus_tokens,
+                "limit": self.max_corpus_tokens, "request_id": request_id})
+            raise CorpusBudgetExceeded(f"{corpus_tokens} corpus tokens > {self.max_corpus_tokens}")
+        timeout = self.timeout_s
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining < 1.0:
+                raise LLMError("request deadline reached")
+            timeout = min(timeout, remaining)
+        started = time.monotonic()
+        status, called = "ok", []
+        try:
+            future = _LLM_POOL.submit(self.provider.chat, system=system, messages=list(messages), tools=list(tools),
+                                      tool_choice=tool_choice, model=model, max_tokens=max_tokens, timeout=timeout)
+            try:
+                reply = future.result(timeout=timeout + 1)
+            except concurrent.futures.TimeoutError as exc:
+                raise LLMError("LLM call timed out") from exc
+            if not isinstance(reply, AssistantMessage):
+                raise LLMError("provider returned no message")
+            reply.tool_calls = [c for c in reply.tool_calls if isinstance(c.args, dict) and c.name]
+            if not reply.text.strip() and not reply.tool_calls:
+                raise LLMError("empty reply")
+            called = [c.name for c in reply.tool_calls]
+            return reply
+        except LLMError:
+            status = "error"
+            raise
+        except Exception as exc:
+            status = "error"
+            raise LLMError(f"{type(exc).__name__}") from exc
+        finally:
+            log.info("llm call", extra={
+                "event": "llm_call", "purpose": purpose, "provider": self.provider.name, "model": model,
+                "corpus_tokens": corpus_tokens, "latency_ms": int((time.monotonic() - started) * 1000),
+                "status": status, "tools_called": called, "request_id": request_id})
+
+
+def _loads_args(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _result_payload(content: str) -> dict:
+    """Tool output as a JSON object (Gemini function responses must be objects)."""
+    try:
+        value = json.loads(content)
+    except (TypeError, json.JSONDecodeError):
+        return {"output": content}
+    return value if isinstance(value, dict) else {"output": value}
+
+
 def parse_json_object(raw: str) -> dict:
     text = (raw or "").strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
@@ -168,33 +244,85 @@ class AnthropicProvider:
         self._effort = effort
         self._fallback = refusal_fallback
 
-    def complete(self, *, system, user, schema, model, max_tokens, timeout) -> str:
-        output_config: dict = {"format": {"type": "json_schema", "schema": schema}}
-        if self._effort:
-            output_config["effort"] = self._effort
-        kwargs = dict(model=model, max_tokens=max_tokens, system=system,
-                      messages=[{"role": "user", "content": user}], output_config=output_config)
+    def _create(self, timeout: float, kwargs: dict):
         client = self._client.with_options(timeout=timeout)
         if self._fallback:
             try:
-                response = client.messages.create(
+                return client.messages.create(
                     **kwargs, extra_headers={"anthropic-beta": "server-side-fallback-2026-07-01"},
                     extra_body={"fallbacks": "default"})
             except self._anthropic.BadRequestError:
                 # Account or model without refusal fallbacks: send the plain request from now on.
                 log.warning("refusal fallback not accepted; disabling it")
                 self._fallback = False
-                response = client.messages.create(**kwargs)
-        else:
-            response = client.messages.create(**kwargs)
+        return client.messages.create(**kwargs)
+
+    @staticmethod
+    def _check_stop(response) -> None:
         if response.stop_reason == "refusal":
             raise LLMError("model refused")
         if response.stop_reason == "max_tokens":
             raise LLMError("model output truncated")
+
+    def complete(self, *, system, user, schema, model, max_tokens, timeout) -> str:
+        output_config: dict = {"format": {"type": "json_schema", "schema": schema}}
+        if self._effort:
+            output_config["effort"] = self._effort
+        response = self._create(timeout, dict(model=model, max_tokens=max_tokens, system=system,
+                                              messages=[{"role": "user", "content": user}],
+                                              output_config=output_config))
+        self._check_stop(response)
         texts = [b.text for b in response.content if getattr(b, "type", "") == "text"]
         if not texts:
             raise LLMError("no text in response")
         return texts[-1]
+
+    def chat(self, *, system, messages, tools, tool_choice, model, max_tokens, timeout) -> AssistantMessage:
+        kwargs: dict = dict(model=model, max_tokens=max_tokens, system=system,
+                            messages=_anthropic_messages(messages, model))
+        if tools:
+            kwargs["tools"] = [{"name": t.name, "description": t.description, "input_schema": t.parameters}
+                               for t in tools]
+            kwargs["tool_choice"] = {"type": "none" if tool_choice == "none" else "auto"}
+        if self._effort:
+            kwargs["output_config"] = {"effort": self._effort}
+        response = self._create(timeout, kwargs)
+        self._check_stop(response)
+        text, calls, raw = [], [], []
+        for b in response.content:
+            kind = getattr(b, "type", "")
+            if kind == "text":
+                text.append(b.text)
+                raw.append({"type": "text", "text": b.text})
+            elif kind == "tool_use":
+                calls.append(ToolCall(id=b.id, name=b.name, args=_loads_args(b.input)))
+                raw.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.input})
+            elif kind == "thinking":
+                raw.append({"type": "thinking", "thinking": b.thinking, "signature": b.signature})
+            elif kind == "redacted_thinking":
+                raw.append({"type": "redacted_thinking", "data": b.data})
+        return AssistantMessage(text="".join(text).strip(), tool_calls=calls, raw=raw, raw_model=model)
+
+
+def _anthropic_messages(messages: Sequence[Message], model: str) -> list[dict]:
+    out: list[dict] = []
+    for m in messages:
+        if isinstance(m, UserMessage):
+            out.append({"role": "user", "content": m.text})
+        elif isinstance(m, AssistantMessage):
+            if m.raw is not None and m.raw_model == model:
+                content = m.raw
+            else:
+                content = ([{"type": "text", "text": m.text}] if m.text else []) + [
+                    {"type": "tool_use", "id": c.id, "name": c.name, "input": c.args} for c in m.tool_calls]
+            out.append({"role": "assistant", "content": content})
+        else:
+            block = {"type": "tool_result", "tool_use_id": m.call_id, "content": m.content}
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                out[-1]["content"].append(block)  # all results of one assistant turn go in one message
+            else:
+                out.append({"role": "user", "content": [block]})
+    return out
 
 
 class OpenAIProvider:
@@ -219,6 +347,72 @@ class OpenAIProvider:
         )
         return response.choices[0].message.content or ""
 
+    def chat(self, *, system, messages, tools, tool_choice, model, max_tokens, timeout) -> AssistantMessage:
+        msgs: list[dict] = [{"role": "system", "content": system}]
+        for m in messages:
+            if isinstance(m, UserMessage):
+                msgs.append({"role": "user", "content": m.text})
+            elif isinstance(m, AssistantMessage):
+                entry: dict = {"role": "assistant", "content": m.text or None}
+                if m.tool_calls:
+                    entry["tool_calls"] = [{"id": c.id, "type": "function",
+                                            "function": {"name": c.name, "arguments": json.dumps(c.args)}}
+                                           for c in m.tool_calls]
+                msgs.append(entry)
+            else:
+                msgs.append({"role": "tool", "tool_call_id": m.call_id, "content": m.content})
+        kwargs: dict = dict(model=model, temperature=0, seed=7, max_tokens=max_tokens, messages=msgs)
+        if tools:
+            kwargs["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                                                 "parameters": t.parameters}} for t in tools]
+            kwargs["tool_choice"] = "none" if tool_choice == "none" else "auto"
+        response = self._client.with_options(timeout=timeout).chat.completions.create(**kwargs)
+        choice = response.choices[0]
+        if choice.finish_reason == "length":
+            raise LLMError("model output truncated")
+        if choice.finish_reason == "content_filter":
+            raise LLMError("model refused")
+        msg = choice.message
+        calls = [ToolCall(id=tc.id or new_call_id(), name=tc.function.name, args=_loads_args(tc.function.arguments))
+                 for tc in (msg.tool_calls or []) if getattr(tc, "function", None)]
+        text = (msg.content or "").strip()
+        if not calls and tools:
+            calls, text = _text_tool_calls(text, {t.name for t in tools})
+        return AssistantMessage(text=text, tool_calls=calls)
+
+
+_JSON_CALLS = re.compile(r"(?:\[TOOL_CALLS\]\s*)?(\[\s*\{.*\}\s*\]|\{\s*\"name\".*\})", re.DOTALL)
+_NAMED_CALL = re.compile(r"\b(\w+)\(\s*(\{.*?\})\s*\)", re.DOTALL)
+
+
+def _text_tool_calls(text: str, allowed: set[str]) -> tuple[list[ToolCall], str]:
+    """Small local models served through Ollama sometimes write their tool calls into the text
+    (``[{"name": ..., "arguments": {...}}]`` or ``tool_name({...})``) instead of as structured calls.
+    Recover them when every call names a tool the agent has; otherwise the text stays an answer."""
+    m = _JSON_CALLS.search(text)
+    if m:
+        try:
+            value = json.loads(m.group(1))
+        except json.JSONDecodeError:
+            value = None
+        items = value if isinstance(value, list) else [value]
+        if value is not None and all(isinstance(i, dict) and i.get("name") in allowed for i in items):
+            calls = [ToolCall(new_call_id(), i["name"], _loads_args(i.get("arguments", i.get("parameters", {}))))
+                     for i in items]
+            return calls, (text[:m.start()] + text[m.end():]).strip()
+    named = [(n, a) for n, a in _NAMED_CALL.findall(text) if n in allowed]
+    if named:
+        calls = [ToolCall(new_call_id(), n, _loads_args(a)) for n, a in named]
+        if all(c.args for c in calls):
+            return calls, _NAMED_CALL.sub("", text).strip()
+    return [], text
+
+
+# Gemini 3 checks the thought signature of every function call replayed from the current turn. When a
+# call has to be rebuilt (a fallback model continues the conversation) this documented placeholder
+# tells it to skip that check.
+_SKIP_SIGNATURE = b"skip_thought_signature_validator"
+
 
 class GeminiProvider:
     name = "gemini"
@@ -239,31 +433,22 @@ class GeminiProvider:
             self._client = genai.Client(api_key=api_key or None)
         self._fallbacks = fallback_models
 
-    def complete(self, *, system, user, schema, model, max_tokens, timeout) -> str:
-        from google.genai import errors, types
+    def _with_fallbacks(self, model: str, timeout: float, request):
+        """Run ``request(model_name, remaining_seconds)``. Overloaded (503) or rate-limited (429) models
+        are common on Gemini: retry once briefly, then try the configured fallback models, all inside
+        this call's timeout."""
+        from google.genai import errors
 
         deadline = time.monotonic() + timeout
         last: Optional[Exception] = None
-        # Overloaded (503) or rate-limited (429) models are common on Gemini: retry once briefly,
-        # then try the configured fallback models, all inside this call's timeout.
         for attempt, name in enumerate([model, model] + [m for m in self._fallbacks if m != model]):
             remaining = deadline - time.monotonic()
             if remaining < 1:
                 break
-            config = types.GenerateContentConfig(
-                system_instruction=system + "\nReply with one JSON object matching this JSON schema:\n"
-                + json.dumps(schema),
-                temperature=0,
-                max_output_tokens=max_tokens,
-                response_mime_type="application/json",
-                # one attempt per model here: retries and fallbacks are ours, inside this call's timeout
-                http_options=types.HttpOptions(timeout=int(remaining * 1000),
-                                               retry_options=types.HttpRetryOptions(attempts=1)),
-                thinking_config=_gemini_thinking(types, name),
-            )
             try:
-                response = self._client.models.generate_content(model=name, contents=user, config=config)
-                return response.text or ""
+                return request(name, remaining)
+            except LLMError:
+                raise
             except (errors.ServerError, errors.ClientError) as exc:
                 code = getattr(exc, "code", None)
                 if code not in (429, 500, 503, 504) and not (code == 404 and attempt > 0):
@@ -276,6 +461,103 @@ class GeminiProvider:
                 if attempt == 0:
                     time.sleep(min(1.0, max(0.0, deadline - time.monotonic() - 1)))
         raise LLMError(f"all Gemini models unavailable ({type(last).__name__ if last else 'timeout'})")
+
+    @staticmethod
+    def _http(types, remaining: float):
+        # one attempt per model here: retries and fallbacks are ours, inside this call's timeout
+        return types.HttpOptions(timeout=int(remaining * 1000), retry_options=types.HttpRetryOptions(attempts=1))
+
+    def complete(self, *, system, user, schema, model, max_tokens, timeout) -> str:
+        from google.genai import types
+
+        def request(name: str, remaining: float) -> str:
+            config = types.GenerateContentConfig(
+                system_instruction=system + "\nReply with one JSON object matching this JSON schema:\n"
+                + json.dumps(schema),
+                temperature=0,
+                max_output_tokens=max_tokens,
+                response_mime_type="application/json",
+                http_options=self._http(types, remaining),
+                thinking_config=_gemini_thinking(types, name),
+            )
+            response = self._client.models.generate_content(model=name, contents=user, config=config)
+            return response.text or ""
+
+        return self._with_fallbacks(model, timeout, request)
+
+    def chat(self, *, system, messages, tools, tool_choice, model, max_tokens, timeout) -> AssistantMessage:
+        from google.genai import types
+
+        def request(name: str, remaining: float) -> AssistantMessage:
+            config = types.GenerateContentConfig(
+                system_instruction=system,
+                max_output_tokens=max_tokens,
+                http_options=self._http(types, remaining),
+                thinking_config=_gemini_thinking(types, name),
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            )
+            if name.startswith("gemini-2"):
+                config.temperature = 0  # Gemini 3 is tuned for its default temperature
+            if tools:
+                config.tools = [types.Tool(function_declarations=[
+                    types.FunctionDeclaration(name=t.name, description=t.description,
+                                              parameters_json_schema=t.parameters) for t in tools])]
+                config.tool_config = types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
+                    mode="NONE" if tool_choice == "none" else "AUTO"))
+            response = self._client.models.generate_content(
+                model=name, contents=_gemini_contents(types, messages, name), config=config)
+            return _gemini_reply(response, name)
+
+        return self._with_fallbacks(model, timeout, request)
+
+
+def _gemini_contents(types, messages: Sequence[Message], model: str) -> list:
+    contents: list = []
+    for m in messages:
+        if isinstance(m, UserMessage):
+            contents.append(types.Content(role="user", parts=[types.Part(text=m.text)]))
+        elif isinstance(m, AssistantMessage):
+            if m.raw is not None and m.raw_model == model:
+                contents.append(m.raw)  # keeps Gemini's thought signatures
+                continue
+            parts = [types.Part(text=m.text)] if m.text else []
+            parts += [types.Part(function_call=types.FunctionCall(id=_provider_id(c.id), name=c.name, args=c.args),
+                                 thought_signature=_SKIP_SIGNATURE) for c in m.tool_calls]
+            contents.append(types.Content(role="model", parts=parts))
+        else:
+            part = types.Part(function_response=types.FunctionResponse(
+                id=_provider_id(m.call_id), name=m.name, response=_result_payload(m.content)))
+            last = contents[-1] if contents else None
+            if last is not None and last.role == "user" and last.parts and last.parts[0].function_response:
+                last.parts.append(part)  # all results of one model turn go in one message
+            else:
+                contents.append(types.Content(role="user", parts=[part]))
+    return contents
+
+
+def _provider_id(call_id: str) -> Optional[str]:
+    """IDs we invented (the model sent none) are not sent back."""
+    return None if call_id.startswith("call_") else call_id
+
+
+def _gemini_reply(response, model: str) -> AssistantMessage:
+    candidates = getattr(response, "candidates", None) or []
+    if not candidates or candidates[0].content is None:
+        raise LLMError("model returned no candidate")
+    cand = candidates[0]
+    reason = str(getattr(cand, "finish_reason", "") or "")
+    if reason.endswith("MAX_TOKENS"):
+        raise LLMError("model output truncated")
+    if any(reason.endswith(r) for r in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION")):
+        raise LLMError("model refused")
+    text, calls = [], []
+    for part in cand.content.parts or []:
+        if part.function_call is not None:
+            fc = part.function_call
+            calls.append(ToolCall(id=fc.id or new_call_id(), name=fc.name or "", args=dict(fc.args or {})))
+        elif part.text and not part.thought:
+            text.append(part.text)
+    return AssistantMessage(text="".join(text).strip(), tool_calls=calls, raw=cand.content, raw_model=model)
 
 
 def _gemini_thinking(types, model: str):

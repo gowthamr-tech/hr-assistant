@@ -16,7 +16,7 @@ from app.main import app, initialise, run_retention
 from app.security.auth import authenticate
 from app.security.ratelimit import RateLimiter
 from app.state import STATE
-from tests.fakes import ScriptedRouter, make_client
+from tests.fakes import ScriptedAgents, make_client
 
 SECRET = "s" * 40
 GATEWAY = "g" * 40
@@ -32,7 +32,7 @@ def _token(sub="E201", secret=SECRET, exp_s=300, **claims) -> str:
 def serve(settings, kb):
     """Start the app with settings overrides and return a TestClient."""
     def make(**overrides) -> TestClient:
-        llm, _ = make_client(ScriptedRouter({}))
+        llm, _ = make_client(ScriptedAgents({}))
         initialise(replace(settings, **overrides), llm=llm, kb=kb)
         assert STATE.ready
         return TestClient(app)

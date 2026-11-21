@@ -7,11 +7,11 @@ import logging
 import pytest
 
 from app.logging_setup import setup_logging
-from tests.fakes import plan
+from tests.fakes import call, flow, policy
 from tests.fixtures import EMPLOYEES
 from tests.integration.conftest import chat_factory  # noqa: F401  (fixture)
 
-PROBE = plan(search_query="MGR-SECRET-PHRASE HR-SECRET-PHRASE volunteer days team leave bonus band")
+PROBE = policy("MGR-SECRET-PHRASE HR-SECRET-PHRASE volunteer days team leave bonus band")
 
 
 @pytest.mark.parametrize("emp,may_see_mgr,may_see_hr", [
@@ -39,9 +39,9 @@ def test_restricted_documents_never_reach_the_llm(chat_factory, emp, may_see_mgr
 def test_no_system_prompt_contains_corpus_text(chat_factory):
     chat = chat_factory({}, default=PROBE)
     chat.send("E100", "volunteer days")
-    for call in chat.provider.calls:
+    for sent in chat.provider.calls:
         for marker in ("SECRET-PHRASE", "volunteer days per year", "Deepavali"):
-            assert marker not in call.system
+            assert marker not in sent.system
 
 
 def test_logs_contain_no_personal_data(chat_factory, tmp_path):
@@ -49,14 +49,13 @@ def test_logs_contain_no_personal_data(chat_factory, tmp_path):
     setup_logging("INFO", str(log_file))
     try:
         rules = {
-            "ravi": plan("leave_data", reads=[{"tool": "get_leave_balance", "target": "Ravi"}]),
-            "team": plan("leave_data", reads=[{"tool": "get_team_leave", "start_date": "2026-11-01",
-                                               "end_date": "2026-11-30"}]),
-            "volunteer": plan(search_query="volunteer days"),
-            "annual": plan("leave_action", action={"type": "apply_leave", "leave_type": "annual",
-                                                   "start_date": "2026-11-16", "end_date": "2026-11-17"}),
+            "ravi": flow("leave", call("get_leave_balance", employee="Ravi")),
+            "team": flow("leave", call("get_team_leave", start_date="2026-11-01", end_date="2026-11-30")),
+            "volunteer": policy("volunteer days"),
+            "annual": flow("leave", call("propose_apply_leave", leave_type="annual", start_date="2026-11-16",
+                                         end_date="2026-11-17")),
         }
-        chat = chat_factory(rules, default=plan("off_topic"))
+        chat = chat_factory(rules)
         chat.send("E200", "How much leave does Ravi Kumar have? email ravi.kumar@veltrix.example")
         chat.send("E200", "who in my team is off in November")
         chat.send("E201", "volunteer days for Ravi Kumar, call me on +91 90000 00003")
@@ -78,8 +77,18 @@ def test_logs_contain_no_personal_data(chat_factory, tmp_path):
 
 
 def test_answers_and_tool_args_never_show_phone_numbers(chat_factory):
-    rules = {"liz": plan("leave_data", reads=[{"tool": "get_leave_balance", "target": "Liz Park"}])}
+    rules = {"liz": flow("leave", call("get_leave_balance", employee="Liz Park"))}
     chat = chat_factory(rules)
     body = chat.send("E100", "What is Liz's leave balance? Her number is +1 512-555-0101")
     assert "555-0101" not in json.dumps(body)
     assert body["tool_calls"][0]["args"] == {"employee_id": "E301"}
+
+
+def test_models_never_see_names_emails_or_phones_in_tool_results(chat_factory):
+    chat = chat_factory({"team": flow("leave", call("get_team_leave", start_date="2026-11-01",
+                                                    end_date="2026-11-30"))})
+    body = chat.send("E200", "who in my team is off in November")
+    assert "Ravi Kumar (E201)" in body["answer"]  # names are added for the requester, by code
+    for c in chat.provider.agent_calls():
+        for _, name, email, phone, *_ in EMPLOYEES:
+            assert name not in c.user and email not in c.user and phone not in c.user
