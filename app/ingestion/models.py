@@ -53,3 +53,4 @@ class Chunk:
     text: str  # what the LLM sees (section heading + body)
     page: Optional[int]
     token_count: int
+    section_path: str = ""  # heading hierarchy, e.g. "3. Annual leave > 3.2 Carry-over"; indexed for context

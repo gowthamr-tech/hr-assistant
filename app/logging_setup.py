@@ -108,5 +108,5 @@ def setup_logging(level: str = "INFO", log_file: str = "", fmt: str = "auto") ->
         for h in logging.getLogger(name).handlers:
             h.addFilter(PiiScrubFilter())
     # Third-party request logs can include URLs and bodies; keep them quiet.
-    for noisy in ("httpx", "httpcore", "anthropic", "openai", "google", "google_genai", "urllib3", "fastembed"):
+    for noisy in ("httpx", "httpcore", "anthropic", "openai", "google", "google_genai", "urllib3", "pinecone"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

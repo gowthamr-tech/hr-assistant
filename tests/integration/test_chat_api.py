@@ -14,6 +14,7 @@ from app.orchestration import responses as R
 from app.security.access import EMPLOYEE_REFUSAL
 from app.state import STATE
 from tests.fakes import ScriptedAgents, call, calls, consult, decline, flow, make_client, policy, say
+from tests.fake_search import FakeSearchBackend
 from tests.fixtures import build_corpus
 
 VOL = policy("How many volunteer days do employees get per year?")
@@ -456,7 +457,7 @@ def test_cancel_someone_elses_request_by_id(chat_factory):
 def test_modified_corpus_changes_answers(tmp_path, db_path, settings):
     root = tmp_path / "changed"
     build_corpus(root, v2_days=7)
-    kb2 = run_ingestion(str(root / "corpus"), str(root / "manifest.json"), str(db_path), None)
+    kb2 = run_ingestion(str(root / "corpus"), str(root / "manifest.json"), str(db_path), FakeSearchBackend)
     llm, _ = make_client(ScriptedAgents({"volunteer": VOL}))
     initialise(settings, llm=llm, kb=kb2)
     r = TestClient(app).post("/chat", json={"session_id": "m1", "message": "volunteer days?"},

@@ -1,7 +1,8 @@
-"""Ingestion: manifest + corpus -> extracted blocks -> chunks -> hybrid index + holiday table.
+"""Ingestion: manifest + corpus -> extracted blocks -> chunks -> Pinecone index + holiday table.
 
-Runs from scratch on every start, so a replaced ./data folder is always picked
-up and nothing depends on a previously built index.
+Extraction and chunking run from scratch on every start, so a replaced ./data folder is always
+picked up. The Pinecone namespace is then synced to the new chunks: changed chunks are
+re-embedded, unchanged ones are left alone, and chunks no longer in the corpus are deleted.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from app.ingestion import extractors
 from app.ingestion.chunker import chunk_document
 from app.ingestion.holidays import extract_holidays
 from app.ingestion.models import Chunk, DocMeta, ExtractedDoc
-from app.retrieval.index import Embedder, HybridIndex
+from app.retrieval.retriever import Retriever, SearchBackend, index_docs
 
 log = logging.getLogger(__name__)
 
@@ -36,14 +37,16 @@ class IngestionReport:
     skipped_manifest_entries: int = 0
     holidays: dict[str, int] = field(default_factory=dict)
     seconds: float = 0.0
-    dense_retrieval: bool = False
+    search_backend: str = "none"
+    index_synced: bool = False
+    index_sync: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
 class KnowledgeBase:
     docs: dict[str, DocMeta]
     chunks: list[Chunk]
-    index: HybridIndex
+    retriever: Retriever
     holidays_by_doc: dict[str, list[date]]
     report: IngestionReport
     holiday_names: dict[tuple[str, date], str] = field(default_factory=dict)
@@ -121,8 +124,9 @@ def run_ingestion(
     corpus_dir: str,
     manifest_path: str,
     db_path: Optional[str],
-    embedder_factory: Optional[Callable[[], Optional[Embedder]]] = None,
+    backend_factory: Optional[Callable[[], SearchBackend]] = None,
     ocr: Optional[extractors.OcrFn] = extractors.tesseract_ocr,
+    rerank_min_score: float = 0.0,
 ) -> KnowledgeBase:
     started = time.monotonic()
     report = IngestionReport()
@@ -165,23 +169,30 @@ def run_ingestion(
         with connection(db_path) as conn:
             repo.replace_holidays(conn, holiday_rows)
 
-    embedder = None
-    if embedder_factory is not None:
+    titles = {d.doc_id: d.title for d in docs.values()}
+    backend = None
+    if backend_factory is None:
+        log.warning("no search backend configured; retrieval is disabled (set PINECONE_API_KEY)")
+    else:
         try:
-            embedder = embedder_factory()
+            backend = backend_factory()
+            report.search_backend = backend.name
+            report.index_sync = backend.sync(index_docs(chunks, titles))
+            report.index_synced = True
         except Exception:
-            log.warning("embedding model unavailable; lexical retrieval only", exc_info=True)
-    index = HybridIndex(chunks, {d.doc_id: d.title for d in docs.values()}, embedder)
+            # Searches still run against whatever the index already holds; the next start retries.
+            log.error("search index sync failed", extra={"backend": report.search_backend}, exc_info=True)
+    retriever = Retriever(chunks, titles, backend, rerank_min_score=rerank_min_score)
 
     report.documents = len(docs)
     report.chunks = len(chunks)
-    report.dense_retrieval = index.dense_enabled
     report.seconds = round(time.monotonic() - started, 2)
     log.info("ingestion finished", extra={
         "documents": report.documents, "chunks": report.chunks, "ocr_documents": report.ocr_documents,
         "failed_documents": sorted(report.errors), "holidays": report.holidays,
-        "dense_retrieval": report.dense_retrieval, "seconds": report.seconds,
+        "search_backend": report.search_backend, "index_synced": report.index_synced,
+        "index_sync": report.index_sync, "seconds": report.seconds,
     })
-    return KnowledgeBase(docs=docs, chunks=chunks, index=index, holidays_by_doc=holidays_by_doc, report=report,
+    return KnowledgeBase(docs=docs, chunks=chunks, retriever=retriever, holidays_by_doc=holidays_by_doc, report=report,
                          holiday_names=holiday_names)
 

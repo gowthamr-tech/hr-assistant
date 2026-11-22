@@ -73,13 +73,13 @@ class RagEngine:
         self.max_corpus_tokens = max_corpus_tokens
 
     # ------------------------------------------------------------------ retrieval
-    def  select_sources(self, requester: Employee, queries: list[str], reference_date: date,
-                       include_future: bool) -> list[Source]:
+    def select_sources(self, requester: Employee, queries: list[str], reference_date: date,
+                       include_future: bool, question: Optional[str] = None) -> list[Source]:
         docs = list(self.kb.docs.values())
         allowed = {d.doc_id for d in eligible_docs(docs, requester, reference_date)}
         if include_future:
             allowed |= {d.doc_id for d in upcoming_docs(docs, requester, reference_date)}
-        ranked = self.kb.index.search(queries, allowed)
+        ranked = self.kb.retriever.search(queries, allowed, question=question)
 
         # Diversity first: the best chunk of each document, then further chunks by score.
         # Precedence only works if competing documents are all in front of the extractor.
@@ -118,7 +118,8 @@ class RagEngine:
     def gather_facts(self, *, question: str, queries: list[str], requester: Employee, reference_date: date,
                      today: date, deadline: Optional[float], request_id: str) -> FactSet:
         historical = reference_date < today
-        sources = self.select_sources(requester, queries, reference_date, include_future=not historical)
+        sources = self.select_sources(requester, queries, reference_date, include_future=not historical,
+                                      question=question)
         if not sources:
             return FactSet()
         blocks = [s.render() for s in sources]

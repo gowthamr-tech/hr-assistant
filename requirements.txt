@@ -8,8 +8,7 @@ beautifulsoup4==4.15.0
 pytesseract==0.3.13
 pillow==12.3.0
 tiktoken==0.14.0
-numpy==2.4.6
-fastembed==0.9.0
+pinecone==10.3.0
 anthropic==1.15.0
 openai==3.31.0
 google-genai==2.31.0

@@ -25,7 +25,7 @@ from app.ingestion.pipeline import run_ingestion
 from app.llm.client import LLMClient, build_llm_client
 from app.logging_setup import setup_logging
 from app.orchestration.orchestrator import Orchestrator
-from app.retrieval.index import FastEmbedder
+from app.retrieval.pinecone_store import PineconeDocumentStore
 from app.security.pii import NAMES, load_known_emails
 from app.security.ratelimit import RateLimiter
 from app.state import STATE
@@ -35,8 +35,18 @@ log = logging.getLogger(__name__)
 RETENTION_INTERVAL_S = 6 * 3600
 
 
-def initialise(settings: Settings, llm: Optional[LLMClient] = None,
-               embedder_factory: Optional[Callable] = None, ocr=None, kb=None) -> None:
+def pinecone_factory(settings: Settings) -> Optional[Callable[[], PineconeDocumentStore]]:
+    if not settings.pinecone_api_key:
+        return None
+    return lambda: PineconeDocumentStore(
+        api_key=settings.pinecone_api_key, index_name=settings.pinecone_index,
+        namespace=settings.pinecone_namespace, cloud=settings.pinecone_cloud, region=settings.pinecone_region,
+        embed_model=settings.pinecone_embed_model, rerank_model=settings.pinecone_rerank_model,
+        timeout_s=settings.pinecone_timeout_s)
+
+
+def initialise(settings: Settings, llm: Optional[LLMClient] = None, ocr=None, kb=None,
+               backend_factory: Optional[Callable] = None) -> None:
     """Build everything the service needs. Safe to call again to re-ingest."""
     STATE.ready = False
     STATE.settings = settings
@@ -48,11 +58,10 @@ def initialise(settings: Settings, llm: Optional[LLMClient] = None,
         load_known_emails(e.email for e in employees)
 
         if kb is None:
-            if embedder_factory is None and settings.embeddings_enabled:
-                embedder_factory = lambda: FastEmbedder(settings.embedding_model)  # noqa: E731
             kwargs = {"ocr": ocr} if ocr is not None else {}
-            kb = run_ingestion(settings.corpus_dir, settings.manifest_path, settings.db_path, embedder_factory,
-                               **kwargs)
+            kb = run_ingestion(settings.corpus_dir, settings.manifest_path, settings.db_path,
+                               backend_factory or pinecone_factory(settings),
+                               rerank_min_score=settings.pinecone_rerank_min_score, **kwargs)
 
         if llm is None:
             try:

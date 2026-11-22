@@ -8,8 +8,9 @@ from app.ingestion.pipeline import IngestionReport, KnowledgeBase
 from app.llm.client import CorpusBudgetExceeded, corpus_token_count
 from app.llm.tokens import count_tokens
 from app.orchestration.rag import RagEngine
-from app.retrieval.index import HybridIndex
+from app.retrieval.retriever import Retriever, index_docs
 from tests.conftest import employee
+from tests.fake_search import FakeSearchBackend
 from app.llm.messages import AssistantMessage, ToolCall, ToolResultMessage, UserMessage
 from tests.fakes import ScriptedAgents, make_client, policy
 from tests.integration.conftest import chat_factory  # noqa: F401  (fixture)
@@ -47,7 +48,10 @@ def test_selection_stays_within_budget_on_large_corpus(conn):
         docs[meta.doc_id] = meta
         text = "## Sick leave\n" + ("Employees receive 12 days of paid sick leave each year. " * 12)
         chunks.append(Chunk(f"D{i}#0", meta.doc_id, "Sick leave", "Sick leave", text, None, count_tokens(text)))
-    kb = KnowledgeBase(docs=docs, chunks=chunks, index=HybridIndex(chunks, {d: m.title for d, m in docs.items()}),
+    titles = {d: m.title for d, m in docs.items()}
+    backend = FakeSearchBackend()
+    backend.sync(index_docs(chunks, titles))
+    kb = KnowledgeBase(docs=docs, chunks=chunks, retriever=Retriever(chunks, titles, backend),
                        holidays_by_doc={}, report=IngestionReport())
     engine = RagEngine(kb, None, 3000)
     sources = engine.select_sources(employee(conn, "E201"), ["sick leave days"], date(2026, 10, 16), True)

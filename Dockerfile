@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # Stages:
-#   base    - OS packages, runtime Python dependencies, baked tokenizer + embedding model
+#   base    - OS packages, runtime Python dependencies, baked tokenizer
 #   test    - base + dev dependencies + tests:   docker build --target test -t hr-assistant-test .
 #   runtime - base + application code only (default target, what you deploy)
 
@@ -13,9 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    TIKTOKEN_CACHE_DIR=/opt/cache/tiktoken \
-    EMBEDDING_CACHE_DIR=/opt/cache/fastembed \
-    HF_HUB_OFFLINE=1
+    TIKTOKEN_CACHE_DIR=/opt/cache/tiktoken
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng util-linux \
@@ -30,12 +28,10 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
-# Bake the tokenizer and the CPU embedding model into the image: start-up needs no network
-# except the LLM API.
-RUN mkdir -p "$TIKTOKEN_CACHE_DIR" "$EMBEDDING_CACHE_DIR" \
+# Bake the tokenizer into the image. Embedding, keyword search and reranking run in Pinecone,
+# so start-up needs network access only to the LLM API and Pinecone.
+RUN mkdir -p "$TIKTOKEN_CACHE_DIR" \
     && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
-    && HF_HUB_OFFLINE=0 python -c "import os; from fastembed import TextEmbedding; \
-TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir=os.environ['EMBEDDING_CACHE_DIR'])" \
     && chmod -R a+rX /opt/cache
 
 

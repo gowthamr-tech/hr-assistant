@@ -46,7 +46,7 @@ def _env(monkeypatch, **values):
     for key in ("APP_ENV", "AUTH_MODE", "AUTH_JWT_SECRET", "AUTH_GATEWAY_TOKEN", "AUTH_JWT_ALGORITHMS",
                 "AUTH_JWT_PUBLIC_KEY", "APP_TODAY", "LLM_PROVIDER", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_FEDERATION_RULE_ID", "CORS_ALLOW_ORIGINS", "UI_ENABLED", "RATE_LIMIT_PER_MINUTE",
-                "LLM_TIMEOUT_S"):
+                "LLM_TIMEOUT_S", "PINECONE_API_KEY", "PINECONE_NAMESPACE"):
         monkeypatch.delenv(key, raising=False)
     for key, value in values.items():
         monkeypatch.setenv(key, value)
@@ -65,6 +65,8 @@ def test_development_defaults_keep_original_behaviour(monkeypatch):
       "APP_TODAY": "2026-10-16"}, "APP_TODAY"),
     ({"APP_ENV": "production", "AUTH_MODE": "jwt", "AUTH_JWT_SECRET": SECRET, "ANTHROPIC_API_KEY": "k",
       "CORS_ALLOW_ORIGINS": "*"}, "CORS"),
+    ({"APP_ENV": "production", "AUTH_MODE": "jwt", "AUTH_JWT_SECRET": SECRET, "ANTHROPIC_API_KEY": "k"},
+     "PINECONE_API_KEY"),
     ({"AUTH_MODE": "jwt", "AUTH_JWT_SECRET": "short"}, "AUTH_JWT_SECRET"),
     ({"AUTH_MODE": "jwt", "AUTH_JWT_ALGORITHMS": "RS256"}, "AUTH_JWT_PUBLIC_KEY"),
     ({"AUTH_MODE": "jwt", "AUTH_JWT_SECRET": SECRET, "AUTH_JWT_ALGORITHMS": "HS256,RS256"}, "mix"),
@@ -83,11 +85,12 @@ def test_unsafe_or_broken_configuration_fails_fast(monkeypatch, env, message):
 
 
 def test_valid_production_configuration(monkeypatch):
-    _env(monkeypatch, APP_ENV="production", AUTH_MODE="jwt", AUTH_JWT_SECRET=SECRET, ANTHROPIC_API_KEY="k")
+    _env(monkeypatch, APP_ENV="production", AUTH_MODE="jwt", AUTH_JWT_SECRET=SECRET, ANTHROPIC_API_KEY="k",
+         PINECONE_API_KEY="pk")
     s = load_settings()
     assert s.is_production and not s.ui_enabled
     _env(monkeypatch, APP_ENV="production", AUTH_MODE="gateway", AUTH_GATEWAY_TOKEN=GATEWAY,
-         ANTHROPIC_AUTH_TOKEN="t")  # the SDK's other credential sources count too
+         ANTHROPIC_AUTH_TOKEN="t", PINECONE_API_KEY="pk")  # the SDK's other credential sources count too
     assert load_settings().auth_mode == "gateway"
 
 

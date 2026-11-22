@@ -57,8 +57,6 @@ class Settings:
     llm_max_retries: int
     anthropic_effort: str
     anthropic_refusal_fallback: bool
-    embeddings_enabled: bool
-    embedding_model: str
     log_level: str
     log_file: str
     request_deadline_s: float
@@ -82,6 +80,16 @@ class Settings:
     metrics_enabled: bool = True
     retention_days: int = 90                # chat history and sessions; 0 keeps forever
     pending_ttl_minutes: int = 30           # an unconfirmed leave proposal expires after this
+    # ---- retrieval: Pinecone documents index (see app/retrieval/)
+    pinecone_api_key: str = ""              # empty: retrieval disabled (refused in production)
+    pinecone_index: str = "hr-assistant-docs"
+    pinecone_namespace: str = "hr-policies"
+    pinecone_cloud: str = "aws"             # used only when the index has to be created
+    pinecone_region: str = "us-east-1"
+    pinecone_embed_model: str = "llama-text-embed-v2"   # fixed once the index exists
+    pinecone_rerank_model: str = "bge-reranker-v2-m3"   # empty disables reranking
+    pinecone_rerank_min_score: float = 0.0
+    pinecone_timeout_s: float = 10.0
 
     @property
     def is_production(self) -> bool:
@@ -131,8 +139,6 @@ def load_settings() -> Settings:
         llm_max_retries=_env_num("LLM_MAX_RETRIES", "1", int),
         anthropic_effort=_env("ANTHROPIC_EFFORT", "low"),
         anthropic_refusal_fallback=_env_bool("ANTHROPIC_REFUSAL_FALLBACK", True),
-        embeddings_enabled=_env_bool("EMBEDDINGS_ENABLED", True),
-        embedding_model=_env("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),
         log_level=_env("LOG_LEVEL", "INFO"),
         log_file=_env("LOG_FILE", ""),
         log_format=_env("LOG_FORMAT", "auto"),
@@ -158,6 +164,15 @@ def load_settings() -> Settings:
         metrics_enabled=_env_bool("METRICS_ENABLED", True),
         retention_days=_env_num("RETENTION_DAYS", "90", int),
         pending_ttl_minutes=_env_num("PENDING_TTL_MINUTES", "30", int, minimum=1),
+        pinecone_api_key=_env("PINECONE_API_KEY"),
+        pinecone_index=_env("PINECONE_INDEX", "hr-assistant-docs"),
+        pinecone_namespace=_env("PINECONE_NAMESPACE", "hr-policies"),
+        pinecone_cloud=_env("PINECONE_CLOUD", "aws").lower(),
+        pinecone_region=_env("PINECONE_REGION", "us-east-1"),
+        pinecone_embed_model=_env("PINECONE_EMBED_MODEL", "llama-text-embed-v2"),
+        pinecone_rerank_model=_env("PINECONE_RERANK_MODEL", "bge-reranker-v2-m3"),
+        pinecone_rerank_min_score=_env_num("PINECONE_RERANK_MIN_SCORE", "0", minimum=0),
+        pinecone_timeout_s=_env_num("PINECONE_TIMEOUT_S", "10", minimum=1),
     )
     validate_settings(settings)
     return settings
@@ -180,6 +195,8 @@ def validate_settings(settings: Settings) -> None:
             raise ValueError("AUTH_MODE=jwt with HS* needs AUTH_JWT_SECRET of at least 32 characters")
         if asymmetric and not settings.jwt_public_key:
             raise ValueError("AUTH_MODE=jwt with RS*/ES* needs AUTH_JWT_PUBLIC_KEY")
+    if settings.pinecone_api_key and not settings.pinecone_namespace:
+        raise ValueError("PINECONE_NAMESPACE must not be empty")
     if not settings.is_production:
         return
     if settings.auth_mode == "header":
@@ -196,6 +213,8 @@ def validate_settings(settings: Settings) -> None:
     if key_name and not settings.api_keys.get(key_name) and not vertex and not (
             key_name == "anthropic" and anthropic_alt):
         raise ValueError(f"LLM_PROVIDER={settings.llm_provider} needs its API key when APP_ENV=production")
+    if not settings.pinecone_api_key:
+        raise ValueError("APP_ENV=production needs PINECONE_API_KEY: without it policy questions cannot be answered")
 
 
 @lru_cache(maxsize=1)
