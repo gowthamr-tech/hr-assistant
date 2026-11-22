@@ -13,7 +13,7 @@ app/
   db/database.py        # connect, write_transaction, verify_and_migrate
   db/repositories.py    # all SQL
   ingestion/            # models, extractors, chunker, holidays, pipeline
-  retrieval/index.py    # HybridIndex, FastEmbedder, tokenize
+  retrieval/            # retriever (Retriever, RRF, rerank), pinecone_store (PineconeDocumentStore)
   policy/               # eligibility, precedence, calendar
   llm/                  # client (providers, budget), prompts (system prompts + schemas), tokens
   orchestration/        # orchestrator, rag, guards, responses
@@ -48,7 +48,12 @@ All settings come from environment variables, loaded once by `config.get_setting
 | `GEMINI_FALLBACK_MODELS`, `GEMINI_THINKING_LEVEL` | `gemini-3.5-flash,gemini-2.5-flash`, `low` | Gemini resilience and speed |
 | `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | local open-source models |
 | `LLM_TIMEOUT_S`, `LLM_MAX_RETRIES`, `REQUEST_DEADLINE_S` | `20`, `1`, `27` | time limits (raising the deadline above 27 also raises the HTTP guard) |
-| `EMBEDDINGS_ENABLED`, `EMBEDDING_MODEL`, `EMBEDDING_CACHE_DIR` | `true`, `BAAI/bge-small-en-v1.5`, — | dense retrieval |
+| `PINECONE_API_KEY` | — | retrieval; required when `APP_ENV=production`, empty in development disables retrieval (warning) |
+| `PINECONE_INDEX`, `PINECONE_NAMESPACE` | `hr-assistant-docs`, `hr-policies` | documents index; only the namespace is ever written or deleted from |
+| `PINECONE_CLOUD`, `PINECONE_REGION` | `aws`, `us-east-1` | used only when the index has to be created |
+| `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | integrated embedding; fixed once the index exists |
+| `PINECONE_RERANK_MODEL`, `PINECONE_RERANK_MIN_SCORE` | `bge-reranker-v2-m3`, `0` | reranking (empty model disables it); minimum rerank score kept |
+| `PINECONE_TIMEOUT_S` | `10` | Pinecone request timeout |
 | `LOG_LEVEL`, `LOG_FILE` | `INFO`, — | logging |
 
 ## 4. Tracing a request through the code
@@ -71,10 +76,13 @@ All settings come from environment variables, loaded once by `config.get_setting
 3. Add a fixture file in `tests/fixtures.py::build_corpus` and assertions in `tests/unit/test_ingestion.py`.
 
 ### Change retrieval behaviour
-- Scoring and cut-offs: `HybridIndex` (`K1`, `B`, `RRF_K`, `LEXICAL_RATIO`, `DENSE_FLOOR`,
-  `DENSE_MARGIN`).
+- Fusion and cut-offs: `Retriever` (`CANDIDATES`, `RRF_K`, `LEXICAL_RATIO`, `DENSE_MARGIN`,
+  `RERANK_CANDIDATES`); rerank model and floor: `PINECONE_RERANK_MODEL`, `PINECONE_RERANK_MIN_SCORE`.
+- What gets indexed: `retriever.index_text` (title, section path, chunk). Changing it changes every
+  content hash, so the next start re-embeds the whole namespace.
 - Context selection: `RagEngine.select_sources`, `MAX_CHUNKS`, `MAX_CHUNKS_PER_DOC`.
-- Chunk size: `chunker.MAX_CHUNK_TOKENS`.
+- Chunk size and overlap: `chunker.TARGET_TOKENS`, `MAX_TOKENS`, `OVERLAP_TOKENS`. Changed chunks are
+  re-embedded and stale ids deleted at the next start.
 - Keep the eligibility filter **before** `search`; never filter afterwards.
   `test_restricted_documents_never_reach_the_llm` will catch a mistake here.
 

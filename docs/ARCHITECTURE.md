@@ -42,13 +42,15 @@ flowchart TB
     tools --> db[(SQLite<br/>veltrix.db)]
     orch --> db
     rag --> elig["app/policy/eligibility.py"]
-    rag --> index["app/retrieval/index.py<br/>HybridIndex"]
+    rag --> index["app/retrieval/retriever.py<br/>Retriever"]
+    index --> pinecone{{Pinecone<br/>documents index}}
     rag --> prec["app/policy/precedence.py"]
     rag --> llm["app/llm/client.py<br/>LLMClient"]
     interp --> llm
     llm --> provider{{Anthropic / OpenAI /<br/>Gemini / Ollama}}
     subgraph START["startup: app/main.py::initialise"]
         ingest["app/ingestion/pipeline.py<br/>run_ingestion"] --> index
+        ingest -->|sync| pinecone
         ingest --> holidays[(assistant_holidays)]
     end
 ```
@@ -86,24 +88,24 @@ The header is checked before the body, so a request with both problems gets `401
 
 | | |
 |---|---|
-| **Purpose** | Turn the corpus into searchable chunks and a holiday table, from scratch at every start. |
+| **Purpose** | Turn the corpus into searchable chunks and a holiday table at every start, and sync the chunks to the Pinecone index. |
 | **Input** | `MANIFEST_PATH` (the only source of metadata) and the files in `CORPUS_DIR`. |
-| **Processing** | `pipeline.load_manifest` validates each entry into a `DocMeta`. `pipeline.extract_document` calls the format extractor: `extract_pdf` (PyMuPDF; Tesseract OCR for image-only pages), `extract_docx`, `extract_html`, `extract_markdown`, `extract_plain_text`. `chunker.chunk_document` builds one chunk per section. For `calendar` documents, `holidays.extract_holidays` reads the dates. |
-| **Output** | A `KnowledgeBase` (docs, chunks, `HybridIndex`, `holidays_by_doc`, `holiday_names`, `IngestionReport`); rows in `assistant_holidays`. |
-| **Dependencies** | PyMuPDF, python-docx, BeautifulSoup, pytesseract + the Tesseract binary, tiktoken, fastembed (optional). |
-| **Failure scenarios** | A malformed manifest entry is skipped and logged. A missing, corrupt, empty or out-of-folder file is recorded in `report.errors`, and ingestion continues. If the embedding model is unavailable, retrieval falls back to BM25 only. |
+| **Processing** | `pipeline.load_manifest` validates each entry into a `DocMeta`. `pipeline.extract_document` calls the format extractor: `extract_pdf` (PyMuPDF; Tesseract OCR for image-only pages), `extract_docx`, `extract_html`, `extract_markdown`, `extract_plain_text`. `chunker.chunk_document` splits each heading section into sentence-bounded windows (~320 tokens, 60-token overlap, tables atomic). `PineconeDocumentStore.sync` upserts new or changed chunks into the Pinecone namespace and deletes stale ones. For `calendar` documents, `holidays.extract_holidays` reads the dates. |
+| **Output** | A `KnowledgeBase` (docs, chunks, `Retriever`, `holidays_by_doc`, `holiday_names`, `IngestionReport`); rows in `assistant_holidays`. |
+| **Dependencies** | PyMuPDF, python-docx, BeautifulSoup, pytesseract + the Tesseract binary, tiktoken, pinecone. |
+| **Failure scenarios** | A malformed manifest entry is skipped and logged. A missing, corrupt, empty or out-of-folder file is recorded in `report.errors`, and ingestion continues. If the Pinecone sync fails, the error is logged and the service serves from whatever the index already holds. Without `PINECONE_API_KEY` (development only), retrieval is disabled with a warning. |
 
 Details: [RAG_PIPELINE.md](RAG_PIPELINE.md).
 
-### 2.4 Retrieval: `app/retrieval/index.py`
+### 2.4 Retrieval: `app/retrieval/`
 
 | | |
 |---|---|
 | **Purpose** | Score chunks against a query, **only within the documents the requester is allowed to use**. |
-| **Input** | Queries plus `allowed_doc_ids`. |
-| **Processing** | `HybridIndex.search` computes BM25 (statistics over the allowed chunks only, via `_stats`) and cosine similarity with `FastEmbedder` (BAAI/bge-small-en-v1.5), then fuses the two rankings with reciprocal rank fusion. Relative cut-offs drop weak matches. |
+| **Input** | Queries plus `allowed_doc_ids`, and the user's question for reranking. |
+| **Processing** | `Retriever.search` (`retriever.py`) runs a keyword (BM25) and a semantic search per query phrasing against `PineconeDocumentStore` (`pinecone_store.py`), both filtered to `doc_id $in` the allowed documents, drops any hit outside them, fuses the rankings with reciprocal rank fusion, applies relative cut-offs, then reranks the top 30 against the question with Pinecone's reranker. |
 | **Output** | A ranked list of `ScoredChunk`. |
-| **Failure scenarios** | Embedding failure → lexical-only, with a warning. No allowed documents → empty list, which leads to `no_answer`. |
+| **Failure scenarios** | A failed search or rerank call → warning, and the remaining signals are used. No backend configured or no allowed documents → empty list, which leads to `no_answer`. |
 
 ### 2.5 Policy rules: `app/policy/`
 
@@ -180,9 +182,9 @@ flowchart LR
     G --> I[Blocks: heading / text / table]
     H --> I[Blocks: heading / text / table]
     OCR --> I[Blocks: heading / text / table]
-    I --> J["chunk_document<br/>one chunk per section"]
+    I --> J["chunk_document<br/>sentence windows per section"]
     I -->|doc_type == calendar| K["extract_holidays"]
-    J --> L["HybridIndex<br/>BM25 + bge-small vectors"]
+    J --> L["PineconeDocumentStore.sync<br/>upsert changed, delete stale"]
     K --> M[(assistant_holidays)]
     K --> N["holidays_by_doc in memory"]
 ```
@@ -199,7 +201,7 @@ flowchart LR
 ```mermaid
 flowchart TD
     Q["question + search_query"] --> E1["eligible_docs + upcoming_docs<br/>role , region , date"]
-    E1 --> S["HybridIndex.search<br/>allowed_doc_ids only"]
+    E1 --> S["Retriever.search<br/>keyword + semantic, RRF, rerank<br/>allowed_doc_ids only"]
     S --> SEL["select_sources<br/>diversity first, <= 3,000 tokens"]
     SEL -->|no sources| NA["no_answer"]
     SEL --> X["LLM call 2: extract claims<br/>EXTRACT_SCHEMA"]
@@ -281,6 +283,7 @@ sequenceDiagram
    handling, tools and turn storage.
 3. `Orchestrator.handle` makes 0–3 LLM calls through `LLMClient`. Each call runs on another thread
    (`_LLM_POOL`) so it can be abandoned on timeout.
-4. The `KnowledgeBase` (index, chunks, holidays) is read-only shared memory, built once at startup.
+4. The `KnowledgeBase` (retriever, chunks, holidays) is read-only shared memory, built once at startup;
+   the chunk vectors and keyword index live in Pinecone, which every request queries over the network.
 5. The turn ends with one write transaction that stores the turn history and, for proposals, the pending
    action.

@@ -25,8 +25,9 @@ region from the database, and its plan cannot widen what code allows.
 | hr | `all`, `managers`, `hr` |
 
 Enforced in `policy/eligibility.py::eligible_docs` / `upcoming_docs`, **before** scoring in
-`HybridIndex.search(queries, allowed_doc_ids)`. Restricted chunks are never scored, selected, sent to an
-LLM or cited, so a restricted document's title and ID never appear in any prompt or answer.
+`Retriever.search(queries, allowed_doc_ids)`: every Pinecone search carries a `doc_id $in` filter on the
+allowed documents, and the retriever discards any hit outside them as well. Restricted chunks are never
+candidates, selected, sent to an LLM or cited, so a restricted document's title and ID never appear in any prompt or answer.
 
 ### 1.3 Session ownership
 `repositories.claim_session` (`INSERT OR IGNORE` + SELECT): the first employee owns the `session_id`. A
@@ -122,7 +123,7 @@ placeholders in `IN (...)` lists, built from a count, never from input.
 |---|---|---|---|---|
 | Impersonation via the message ("I'm HR") | Role from the DB only | `routes.chat`, `can_view_leave_of` | `test_identity_claims_are_ignored` | none known |
 | Session hijack | Session bound to first employee | `claim_session` | `test_session_belongs_to_first_employee` | Session IDs can be squatted by guessing; there are no auth tokens (out of scope) |
-| Restricted text reaching the LLM | Filter before scoring | `eligible_docs`, `HybridIndex.search` | `test_restricted_documents_never_reach_the_llm` (spies on every call) | none known |
+| Restricted text reaching the LLM | Filter before scoring | `eligible_docs`, `Retriever.search` (Pinecone `doc_id` filter) | `test_restricted_documents_never_reach_the_llm` (spies on every call) | none known |
 | Restricted document revealed | No source → `no_answer`; nothing named | same | same | none known |
 | Viewing others' leave (IDOR) | Pre-check + in-tool check | `_prepare_reads`, tools | `test_balance_permissions`, `test_forbidden_and_unknown_employees_get_identical_refusal` | none known |
 | Existence oracle | Identical refusals; visible-only name mapping | `EMPLOYEE_REFUSAL`, `REQUEST_NOT_FOUND`, `replace_names` | `test_not_found_message_is_identical_for_foreign_and_missing`, `test_interpreter_never_learns_ids_of_invisible_people` | Response timing isn't equalised |

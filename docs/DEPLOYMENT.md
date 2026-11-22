@@ -10,6 +10,8 @@ local testing and are **not safe to expose**: they trust the `X-Employee-Id` hea
 | ☐ | `APP_ENV=production` | Turns on the start-up safety checks below, HSTS, and turns the test UI off |
 | ☐ | `AUTH_MODE=jwt` or `AUTH_MODE=gateway` and its secret | Without it anyone can act as any employee (start-up fails with `header`) |
 | ☐ | LLM provider key from your secret manager | Start-up fails without one |
+| ☐ | `PINECONE_API_KEY` from your secret manager | Start-up fails without it: policy questions can't be answered without the search index |
+| ☐ | Outbound network access to the LLM API and Pinecone | Embedding, keyword search and reranking run in Pinecone; there is no local fallback |
 | ☐ | `APP_TODAY` empty | It freezes "today" for every date rule (start-up fails if set) |
 | ☐ | TLS-terminating reverse proxy or ingress in front | The service speaks plain HTTP on port 8000 |
 | ☐ | Route only `/chat` publicly; keep `/metrics`, `/livez`, `/readyz` internal | Metrics are aggregate-only but still internal detail |
@@ -56,7 +58,7 @@ bind it to a private network or `127.0.0.1` (the production compose file does th
 ### Single host with Docker Compose
 
 ```bash
-cp .env.example .env     # then set APP_ENV=production, AUTH_*, the LLM key
+cp .env.example .env     # then set APP_ENV=production, AUTH_*, the LLM key, PINECONE_API_KEY
 chown -R 10001:10001 ./data
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
@@ -73,14 +75,17 @@ switch user, sets `no-new-privileges`, limits memory, CPU and PIDs, and rotates 
 - **Security context:** `runAsUser: 10001`, `runAsGroup: 10001`, `fsGroup: 10001`, `runAsNonRoot: true`,
   `allowPrivilegeEscalation: false`, `capabilities: {drop: [ALL]}`. Started as non-root, the entrypoint
   runs the server directly.
-- **Probes:** `startupProbe` on `/readyz` (allow ~2 minutes: ingestion runs OCR), `readinessProbe` on
+- **Probes:** `startupProbe` on `/readyz` (allow ~2 minutes: ingestion runs OCR and syncs the Pinecone
+  index), `readinessProbe` on
   `/readyz`, `livenessProbe` on `/livez`. `/livez` returns 503 only if start-up failed, so a broken
   configuration or corpus restarts the pod instead of leaving it unready forever.
 - **Shutdown:** `terminationGracePeriodSeconds: 40`. On SIGTERM uvicorn stops accepting connections and
   waits up to 30 s for in-flight turns.
 - **Resources:** start with a 2 GB memory limit (the compose overlay's value) and 1–2 CPUs, then size
-  from the container's observed peak during ingestion; the embedding model and index dominate.
-- **Secrets:** `AUTH_JWT_SECRET` / `AUTH_GATEWAY_TOKEN` and the LLM key from a Secret, not a ConfigMap.
+  from the container's observed peak during ingestion; OCR and document extraction dominate (there is no
+  local embedding model or index: both live in Pinecone).
+- **Secrets:** `AUTH_JWT_SECRET` / `AUTH_GATEWAY_TOKEN`, the LLM key and `PINECONE_API_KEY` from a Secret,
+  not a ConfigMap.
 
 ## 4. Configuration reference (production-relevant)
 
@@ -94,6 +99,9 @@ switch user, sets `no-new-privileges`, limits memory, CPU and PIDs, and rotates 
 | `METRICS_ENABLED` | `true` | Prometheus `/metrics` |
 | `RETENTION_DAYS` | `90` | Chat turns and idle sessions older than this are deleted every 6 h; `0` keeps them |
 | `PENDING_TTL_MINUTES` | `30` | An unconfirmed leave proposal expires after this |
+| `PINECONE_API_KEY` | empty | Required in production; empty in development disables retrieval with a warning |
+| `PINECONE_INDEX`, `PINECONE_NAMESPACE` | `hr-assistant-docs`, `hr-policies` | The index is created if missing; only this namespace is ever written to or deleted from |
+| `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | Fixed once the index exists; use a new `PINECONE_INDEX` to change it |
 | `LOG_FORMAT` | `json` in the image | One JSON object per line; personal data is scrubbed (SECURITY_AND_PRIVACY.md §1.12) |
 
 All variables are in `.env.example`. A malformed value (`UI_ENABLED=maybe`, `LLM_TIMEOUT_S=fast`) fails
@@ -128,19 +136,18 @@ src.backup(sqlite3.connect(f'/app/data/backup-{datetime.date.today()}.db'))"
 Then move the file off the host. (The image has no `sqlite3` CLI; on a host that has one,
 `sqlite3 veltrix.db ".backup 'copy.db'"` does the same.)
 
-Do not copy the file with `cp` while the service is writing. Holidays and the search index are rebuilt
-from the corpus at every start, so the corpus folder and `manifest.json` only need versioning, not backup.
+Do not copy the file with `cp` while the service is writing. Holidays are rebuilt and the Pinecone
+namespace is synced from the corpus at every start, so the corpus folder and `manifest.json` only need
+versioning, not backup.
 
 ## 7. Scaling
 
-Run **exactly one replica**. The search index lives in process memory (rebuilt in ~10–60 s at start), and
-SQLite allows one writer on a local disk; replicas with their own copies of `veltrix.db` would disagree
-about leave balances, and SQLite on a network file system is unsafe. Within one replica, up to 32 chat
-turns run concurrently; the bottleneck is LLM latency, not CPU.
+Run **exactly one replica**. The search index lives in Pinecone, but SQLite allows one writer on a local
+disk; replicas with their own copies of `veltrix.db` would disagree about leave balances, and SQLite on a
+network file system is unsafe. Within one replica, up to 32 chat turns run concurrently; the bottleneck is LLM latency, not CPU.
 
 To scale out, move the leave and `assistant_*` tables to PostgreSQL (all SQL is in
-`app/db/repositories.py`), move rate limiting to the gateway or Redis, and persist the index as described
-in DESIGN.md §7.
+`app/db/repositories.py`), and move rate limiting to the gateway or Redis.
 
 ## 8. Upgrades and rollback
 

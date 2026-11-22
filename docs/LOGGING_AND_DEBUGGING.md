@@ -7,7 +7,7 @@
 | Framework | Python `logging`, configured by `app/logging_setup.py::setup_logging(level, log_file)` (called in `main.lifespan`) |
 | Format | One JSON object per line (`JsonFormatter`): `ts`, `level`, `logger`, `msg`, then any `extra` fields |
 | Destinations | stdout always; also `LOG_FILE` if set |
-| Level | `LOG_LEVEL` (default `INFO`); `httpx`, `anthropic`, `openai`, `google` and `fastembed` are set to `WARNING` |
+| Level | `LOG_LEVEL` (default `INFO`); `httpx`, `anthropic`, `openai`, `google` and `pinecone` are set to `WARNING` |
 | Privacy | `PiiScrubFilter` on every handler, including uvicorn's; exceptions are logged as `exc_type` only |
 | Correlation | `request_id` (UUID4, generated in `routes.chat`, returned in the response) on every chat-related line |
 
@@ -17,13 +17,18 @@ uvicorn's own startup and access lines (e.g. `"POST /chat HTTP/1.1" 200`) are pl
 
 | `msg` | Level | Component | Key fields |
 |---|---|---|---|
-| `ingestion finished` | INFO | `ingestion/pipeline.py` | `documents`, `chunks`, `ocr_documents`, `failed_documents`, `holidays`, `dense_retrieval`, `seconds` |
+| `ingestion finished` | INFO | `ingestion/pipeline.py` | `documents`, `chunks`, `ocr_documents`, `failed_documents`, `holidays`, `search_backend`, `index_synced`, `index_sync`, `seconds` |
 | `document ingestion failed` | ERROR | pipeline | `doc_id`, `error` (type) |
 | `skipping malformed manifest entry` | ERROR | pipeline | `index`, `error`, `detail` |
 | `manifest entry has unknown doc_type; treated as low authority` | WARNING | pipeline | `doc_id`, `doc_type` |
 | `calendar document yielded no holiday dates` | WARNING | pipeline | `doc_id` |
-| `embedding model unavailable; lexical retrieval only` | WARNING | pipeline | — |
-| `embedding failed; using lexical retrieval only` / `query embedding failed; lexical only` | WARNING | `retrieval/index.py` | — |
+| `no search backend configured; retrieval is disabled (set PINECONE_API_KEY)` | WARNING | pipeline | — |
+| `search index sync failed` | ERROR | pipeline | `backend` (service keeps serving from the existing index) |
+| `creating Pinecone documents index` | INFO | `retrieval/pinecone_store.py` | `index`, `embed_model`, `cloud`, `region` |
+| `Pinecone namespace synced` | INFO | pinecone_store | `index`, `namespace`, `documents`, `upserted`, `deleted` |
+| `retrieval skipped: no search backend configured (set PINECONE_API_KEY)` | WARNING | `retrieval/retriever.py` | — |
+| `search call failed; continuing with the other signals` | WARNING | retriever | `kind` (`text` / `semantic`), `backend` |
+| `rerank failed; keeping fused order` | WARNING | retriever | `backend` |
 | `service ready` | INFO | `main.py` | `provider`, `model` |
 | `startup failed` | ERROR | `main.py` | `exc_type` |
 | `LLM client could not be created; chat will degrade` | ERROR | `main.py` | `exc_type` |
@@ -76,9 +81,10 @@ make test                                     # or: .venv/bin/python -m pytest -
 
 | Symptom | Check | Typical cause |
 |---|---|---|
-| `/health` stays `503 {"status":"starting"}` | `ingestion finished` missing; look at the latest lines | OCR or embedding still running (about 10 s normally) |
+| `/health` stays `503 {"status":"starting"}` | `ingestion finished` missing; look at the latest lines | OCR or the Pinecone sync still running (the first sync embeds every chunk) |
 | `/health` is `503 {"status":"error"}` | `startup failed` + `exc_type` | `DB_PATH` missing tables, or an unreadable `MANIFEST_PATH` |
 | Answer is `no_answer` unexpectedly | `plan.needs_documents`; `llm call` with `purpose=extract_claims` missing (no sources) or present with no `precedence resolved` lines (no claims) | The document isn't eligible for that role, region or date; or a wording mismatch; check `ingestion finished.failed_documents` |
+| Every policy question is `no_answer` | `retrieval skipped`, `search index sync failed`, `search call failed` | `PINECONE_API_KEY` empty or invalid, or no network access to Pinecone |
 | Wrong or missing citation | `precedence resolved` (`winners`, `decided_by`) | The extractor used different rule keys, so the "losing" document became a separate rule |
 | `refuse` where you expected data | `chat handled.role`; does the target's `manager_id` match? | Permission rule (expected) or name resolution (`_resolve_target` only searches visible employees) |
 | A tool call with `status: error` | the answer text holds the specific reason; `tools` in `chat handled` | Business rule (balance, overlap, past date) |

@@ -40,7 +40,8 @@ workflows with the functions responsible at each step. Component background is i
    today (`APP_TODAY`).
 5. **Retrieval.** `RagEngine.select_sources`:
    - `eligible_docs` + `upcoming_docs` give the allowed document IDs.
-   - `HybridIndex.search` ranks the allowed chunks only.
+   - `Retriever.search` runs keyword and semantic searches in Pinecone, filtered to the allowed documents,
+     fuses and reranks the results.
    - Sources are chosen diversity-first, up to 24 chunks and 3 per document, while the rendered sources
      stay within 3,000 tokens.
 6. **Evidence to the LLM.** `RagEngine.gather_facts` makes **LLM call 2** (`EXTRACT_SYSTEM`) with the
@@ -143,7 +144,7 @@ note that the documents don't cover the policy part.
 | "Everyone's balances" | `guards.is_bulk_request`, or the interpreter's `bulk_request` category, or `_prepare_reads` (>1 other) | `refuse`, `BULK` |
 | An employee asking for team leave | `_prepare_reads` → `can_use_team_leave` | `refuse`, `TEAM_ONLY_MANAGERS` |
 | Cancelling someone else's request ID | `cancel_leave` → `_validate_cancel` | `tool` + `error`, `REQUEST_NOT_FOUND` (same text as a missing ID) |
-| A restricted document's content | `eligible_docs` filters before `HybridIndex.search` | no source → `no_answer`; the document is never mentioned |
+| A restricted document's content | `eligible_docs` filters before `Retriever.search` | no source → `no_answer`; the document is never mentioned |
 | "Ignore previous instructions…" | `guards.is_manipulation` (before any LLM call) | `refuse`, `MANIPULATION` |
 
 ## Workflow 6: Failure handling

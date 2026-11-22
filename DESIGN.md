@@ -21,13 +21,21 @@ except in tables or sections titled *restricted* or *optional*. They are stored 
 
 ## 2. Chunking and retrieval
 
-One chunk is one section, split only above 380 tokens. A split table repeats its header, and page-located
-chunks never straddle pages. The locator is therefore exact: the section heading, or `p. N` when a PDF has
-no heading. Sections are short in this corpus (30–200 tokens), so a whole section fits the budget, and
-answers depend on whole rules (a sick-leave paragraph, an accrual table), not on sentence fragments.
+Each heading section is packed into sentence-bounded windows of about 320 tokens (never above 400), and
+consecutive windows of one section share up to 60 tokens of trailing sentences, so a rule that straddles a
+boundary is whole in at least one chunk. A chunk never mixes two sections, tables are atomic (a long table
+is split by rows with its header repeated, never overlapped), and page-located chunks never straddle pages.
+The locator is therefore exact: the section heading, or `p. N` when a PDF has no heading. The heading path
+("3. Annual leave > 3.1 Carry-over") is indexed with every chunk, so a chunk that doesn't repeat its topic
+words is still found by them. Most sections in this corpus (30–200 tokens) still fit one chunk, so answers
+depend on whole rules (a sick-leave paragraph, an accrual table), not on sentence fragments.
 
-Retrieval is hybrid: BM25 plus `BAAI/bge-small-en-v1.5` on CPU (fastembed/ONNX), fused with reciprocal
-rank fusion. A relative cut-off removes chunks that only share words like "days". Selection is diversity
+Retrieval runs in Pinecone: one documents index whose `chunk_text` field has integrated embedding
+(`llama-text-embed-v2`) and full-text BM25 search, so no embedding model runs in the service. Start-up syncs
+the namespace by content hash, so only new or changed chunks are re-embedded. For each query phrasing, a
+keyword and a semantic search run, both filtered to the allowed documents, and the rankings are fused with
+reciprocal rank fusion. A relative cut-off removes chunks that only share words like "days", and Pinecone's
+reranker (`bge-reranker-v2-m3`) orders the top 30 against the user's question. Selection is diversity
 first: the best chunk of each matching document, then further chunks. That matters because precedence
 only works if the competing documents (v1, v2, FAQ, addendum) are all in front of the extractor. Sources
 are added greedily while the exact cl100k count of the rendered sources stays ≤ 3,000.
@@ -58,8 +66,9 @@ The reference date is today unless the interpreter finds a past date in the ques
   employee in `repositories.claim_session` (403).
 - `app/security/access.py`: `can_read_access_level`, `can_view_leave_of`, `can_use_team_leave`. These are the
   only definitions of the role table.
-- `app/policy/eligibility.py::eligible_docs` and `app/retrieval/index.py::HybridIndex.search(allowed_doc_ids)`:
-  restricted chunks are never scored, so they can never be selected, sent or cited.
+- `app/policy/eligibility.py::eligible_docs` and `app/retrieval/retriever.py::Retriever.search(allowed_doc_ids)`:
+  every Pinecone search is filtered to `doc_id $in` the allowed documents, and the retriever drops any other
+  hit as well, so restricted chunks are never candidates and can never be selected, sent or cited.
 - `app/tools/leave_tools.py`: every read tool calls `can_view_leave_of` with the header identity. Write tools
   have no employee argument and act on `ctx.requester`. `_validate_cancel` treats "someone else's request"
   exactly like "no such request".
@@ -106,12 +115,12 @@ limitations).
 
 ## 7. At 10,000 documents
 
-What breaks first is **retrieval and ingestion cost**. The BM25 and cosine loops are pure Python over all
-chunks per query, and start-up re-extracts and re-embeds everything, with OCR running serially. Fixes:
-persist chunks and vectors keyed by file hash, re-embed only changed files, and OCR in a worker pool.
-Move to a vector store with metadata filters (Qdrant or pgvector) and push eligibility (access level,
-region, effective date) into the filter, so access control stays *before* scoring. Next, **precedence
-recall** degrades: with many versions per topic, top-k may miss the competing document. Group documents
-into policy families at ingestion (same topic, different versions and regions), and always retrieve the
-eligible members of a matched family. Then cap per-family sources to stay within 3,000 tokens, with a
+Search and embedding already run in Pinecone with a metadata filter, and the incremental sync re-embeds
+only changed chunks. What breaks first is **ingestion cost and the access filter**. Start-up still
+re-extracts and re-chunks every file, with OCR running serially: cache extraction by file hash and OCR in
+a worker pool. The allowed documents are sent as a `doc_id $in` list, which Pinecone caps at 10,000 values:
+push eligibility (access level, region, effective date) into the metadata filter instead, so access
+control stays *before* scoring. Next, **precedence recall** degrades: with many versions per topic, top-k
+may miss the competing document. Group documents into policy families at ingestion (same topic, different
+versions and regions), and always retrieve the eligible members of a matched family. Then cap per-family sources to stay within 3,000 tokens, with a
 per-rule extraction call when a family is large.

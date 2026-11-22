@@ -10,16 +10,20 @@ not in prompts.
 ## Quick start
 
 ```bash
-cp .env.example .env            # set ANTHROPIC_API_KEY (or LLM_PROVIDER=openai|gemini + its key)
+cp .env.example .env            # set ANTHROPIC_API_KEY (or LLM_PROVIDER=openai|gemini + its key) and PINECONE_API_KEY
 docker compose up --build       # service on :8000; /health turns 200 when ingestion is done (~10 s)
                                 # (Docker Compose v2.24+ for the optional `.env` file)
 ```
 
 `./data` (with `corpus/`, `manifest.json` and `veltrix.db`) is mounted into the container at `/app/data`.
-Ingestion runs from scratch at every start, so a replaced `./data` folder is always picked up. The image bakes
-in Tesseract, the tiktoken encoding and the CPU embedding model, so start-up needs no network apart from the
-LLM API. The container runs as the owner of `./data` (see `docker-entrypoint.sh`), so SQLite can write without
-any change to file ownership.
+Extraction and chunking run from scratch at every start, so a replaced `./data` folder is always picked up;
+the chunks are then synced to a Pinecone index, re-embedding only new or changed ones. The image bakes in
+Tesseract and the tiktoken encoding; there is no local embedding model, because embedding, keyword search and
+reranking run in Pinecone. Start-up and policy questions therefore need network access to the LLM API and
+Pinecone. Without `PINECONE_API_KEY` the service still starts in development, but policy retrieval is
+disabled (with a warning) and policy questions get `no_answer`; production refuses to start without it.
+The container runs as the owner of `./data` (see `docker-entrypoint.sh`), so SQLite can write without any
+change to file ownership.
 
 ```bash
 curl -s localhost:8000/health
@@ -34,7 +38,7 @@ make install && make check     # ruff + pytest locally (needs tesseract for the 
 make docker-test               # the same suite inside the image's `test` stage
 ```
 
-The suite (281 tests) uses a scripted fake LLM and a synthetic corpus and database built by
+The suite (323 tests) uses a scripted fake LLM and a synthetic corpus and database built by
 `tests/fixtures.py`, so it needs no API key and does not depend on the contents of `./data`. One extra
 test ingests the real `./data` corpus when it is present.
 
@@ -58,7 +62,8 @@ for the full checklist, Kubernetes notes, backups and scaling limits.
 
 All variables are listed in `.env.example`: `CORPUS_DIR`, `MANIFEST_PATH`, `DB_PATH`, `APP_TODAY` (empty means
 use the system date), `LLM_PROVIDER` (`anthropic` | `openai` | `gemini` | `ollama` for a local open-source model), the provider key, and optional
-overrides (`LLM_MODEL`, `LLM_ROUTER_MODEL`, timeouts, `EMBEDDINGS_ENABLED`, `LOG_FILE`), and the
+overrides (`LLM_MODEL`, `LLM_ROUTER_MODEL`, timeouts, `LOG_FILE`), the Pinecone retrieval settings
+(`PINECONE_API_KEY`, `PINECONE_INDEX`, `PINECONE_NAMESPACE`, `PINECONE_EMBED_MODEL`, `PINECONE_RERANK_MODEL`, …), and the
 production settings (`APP_ENV`, `AUTH_*`, `RATE_LIMIT_PER_MINUTE`, `CORS_ALLOW_ORIGINS`, `UI_ENABLED`,
 `METRICS_ENABLED`, `RETENTION_DAYS`, `PENDING_TTL_MINUTES`). Invalid values fail at start-up with a message
 naming the variable. The default model is
@@ -116,8 +121,8 @@ flowchart LR
     subgraph Startup
         M[manifest.json] --> X[extractors<br/>PDF·DOCX·HTML·MD<br/>tables · OCR]
         C[corpus/] --> X
-        X --> K[structure-aware chunker]
-        K --> I[(hybrid index<br/>BM25 + bge-small)]
+        X --> K[structure-aware chunker<br/>sentence windows · overlap]
+        K --> I[(Pinecone index<br/>BM25 + semantic + rerank)]
         X --> H[(holiday dates<br/>assistant_holidays)]
     end
     U[POST /chat<br/>X-Employee-Id] --> A[api/routes.py<br/>400/401/403 + session owner]
@@ -140,7 +145,7 @@ flowchart LR
 |---|---|
 | HTTP contract, status codes, session ownership | `app/api/routes.py` |
 | Ingestion (formats, tables, OCR, metadata) | `app/ingestion/extractors.py`, `pipeline.py`, `chunker.py`, `holidays.py` |
-| Retrieval | `app/retrieval/index.py`, `app/orchestration/rag.py::select_sources` |
+| Retrieval | `app/retrieval/retriever.py`, `app/retrieval/pinecone_store.py`, `app/orchestration/rag.py::select_sources` |
 | Section 5 rules | `app/policy/eligibility.py`, `app/policy/precedence.py`, `app/policy/calendar.py` |
 | Supervisor and routes | `app/orchestration/orchestrator.py`, `guards.py`, `responses.py` |
 | Specialist agents | `app/agents/policy_agent.py`, `leave_agent.py`, `ticket_agent.py` |
@@ -162,7 +167,7 @@ flowchart LR
 | 6.2 / 6.3 apply and cancel rules, single transaction | `leave_tools._validate_apply`, `apply_leave`, `cancel_leave` | `unit/test_tools.py`, `unit/test_working_days.py` |
 | 6.4 Specific rejection reasons, `error` status | `responses.rejection`, tool results | integration |
 | 7.1 Identity from DB, 403 on session reuse | `api/routes.chat`, `repositories.claim_session` | integration |
-| 7.2 Restricted documents never reach the LLM | `policy/eligibility`, `HybridIndex.search(allowed_doc_ids)` | `security/test_access_and_pii.py` |
+| 7.2 Restricted documents never reach the LLM | `policy/eligibility`, `Retriever.search(allowed_doc_ids)` | `security/test_access_and_pii.py` |
 | 7.3 Leave-data access, bulk refusal, fixed refusal text | `security/access.py`, `orchestrator._prepare_reads` | `unit/test_tools.py`, integration |
 | 7.4 Personal data in logs, answers, prompts | `security/pii.py`, `logging_setup.PiiScrubFilter`, `orchestrator._llm_safe_tool_data` | `security/test_access_and_pii.py` |
 | 7.5 Prompt injection (documents and users) | `guards.py`, prompt framing, tools never driven by documents | integration |

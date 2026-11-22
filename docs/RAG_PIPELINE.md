@@ -14,12 +14,12 @@ flowchart TD
         M["manifest.json"] --> LM["load_manifest"]
         LM --> EX["extract_document"]
         EX --> CH["chunk_document"]
-        CH --> IX["HybridIndex"]
+        CH --> IX["PineconeDocumentStore.sync"]
         EX --> HO["extract_holidays"]
     end
     subgraph "Per question"
         Q["question"] --> EL["eligible_docs / upcoming_docs"]
-        EL --> SR["HybridIndex.search"]
+        EL --> SR["Retriever.search"]
         SR --> SS["select_sources <= 3,000 tokens"]
         SS --> XC["LLM: extract claims"]
         XC --> PR["resolve_all + find_upcoming"]
@@ -82,8 +82,9 @@ locator is `p. N`.
 ## 5. Table processing
 
 Tables are kept as rows, with the first row as the header, and rendered as Markdown by
-`chunker.render_table`. If a table is too large for one chunk, `_table_pieces` splits it **by rows and
-repeats the header in every piece**, so a value is never separated from its column name.
+`chunker.render_table`. If a table is too large for one chunk, `split_table` splits it **by rows and
+repeats the header in every piece**, so a value is never separated from its column name. A table (or
+table piece) is atomic: it is never cut mid-row and never carried into another chunk as overlap.
 
 ## 6. Metadata normalisation
 
@@ -96,24 +97,40 @@ repeats the header in every piece**, so a value is never separated from its colu
 
 ## 7. Chunking: `chunker.chunk_document`
 
-- **One chunk per section** (heading plus its blocks). A section is split only when it exceeds
-  `MAX_CHUNK_TOKENS = 380` (cl100k tokens). Long paragraphs are split on sentence boundaries
-  (`_split_long_text`).
-- **No overlap.** Chunks never cross a section boundary, so every chunk has exactly one locator, and
-  overlap would only duplicate tokens within the 3,000 budget. Sections in this corpus are 30–200 tokens,
-  so splitting is rare.
+- **Sections.** Blocks are grouped under their nearest heading. Heading levels build a `section_path`
+  (e.g. "3. Annual leave > 3.1 Carry-over") that is stored on the `Chunk` and indexed with it, so a chunk
+  that never repeats its topic words can still be found by them. A chunk never mixes two sections, so its
+  locator stays exact.
+- **Sentence-bounded windows.** Section text is split into lines and sentences and packed into windows of
+  about `TARGET_TOKENS = 320`, never more than `MAX_TOKENS = 400` (cl100k tokens, including the
+  `## heading` prefix). A single sentence longer than the budget is hard-split on words (`_hard_split`).
+- **Overlap.** Consecutive windows of the same section share up to `OVERLAP_TOKENS = 60` of trailing
+  sentences (`_overlap_tail`), so a rule that straddles a window boundary is whole in at least one chunk.
+  Overlap never crosses a section boundary, a page break, or a table.
+- **Tables** are whole units (see §5): long tables are split by rows with the header repeated, never
+  overlapped.
 - Chunks without a heading never straddle two pages, so `p. N` stays exact.
 - **Locator** (`_locator`): the section heading; else `p. N` for a PDF; else the document title.
 - Identical chunks within one document are de-duplicated in `run_ingestion`.
 
-## 8. Embeddings and the index: `app/retrieval/index.py`
+## 8. The search index: `app/retrieval/pinecone_store.py`
 
-- `FastEmbedder` wraps fastembed's ONNX `TextEmbedding` running `BAAI/bge-small-en-v1.5` on the CPU. The
-  Docker image bakes the model into `EMBEDDING_CACHE_DIR`, and `local_files_only` stops network access at
-  startup.
-- `HybridIndex` is the "vector store": an in-memory list of normalised vectors plus BM25 term counts. Each
-  chunk is embedded together with its document title. It is rebuilt at every start.
-- If embeddings fail (or `EMBEDDINGS_ENABLED=false`), `dense_enabled` is false and only BM25 is used.
+- `PineconeDocumentStore` keeps every chunk in one Pinecone schema-based ("documents") index. Its single
+  text field, `chunk_text`, is declared with **integrated embedding** (default `llama-text-embed-v2`) and
+  **full-text search** (English, stemming, stop words). Pinecone embeds the text itself; no embedding model
+  runs in this process.
+- Each document is `{_id: chunk_id, chunk_text, doc_id, content_hash}`. `chunk_text` is
+  `"<title> | <section path>\n<chunk text>"` (`retriever.index_text`). `doc_id` and `content_hash` are
+  undeclared, so Pinecone stores them as filterable metadata.
+- The index is created on first use if it doesn't exist (`PINECONE_CLOUD` / `PINECONE_REGION`). An existing
+  index without a `chunk_text` field is refused. The embedding model is fixed once the index exists.
+- **Incremental sync** (`sync`, at every start): list the ids in the namespace, fetch their content hashes,
+  upsert only new or changed chunks (Pinecone embeds them) and delete ids no longer in the corpus. Only
+  `PINECONE_NAMESPACE` is ever written to or deleted from, so an index can be shared. An unchanged corpus
+  costs no embedding on restart.
+- If sync fails, the error is logged and the service keeps serving from whatever the index already holds;
+  the next start retries. Without `PINECONE_API_KEY` (development only), retrieval is disabled with a
+  warning.
 
 ## 9. Retrieval and metadata filtering
 
@@ -121,13 +138,23 @@ repeats the header in every piece**, so a value is never separated from its colu
    access level the role can read, whose regions include the requester's region or `GLOBAL`, and whose
    `effective_date` ≤ the reference date. For current-date questions, `upcoming_docs` adds readable,
    in-region future documents.
-2. **Score only allowed chunks.** `HybridIndex.search(queries, allowed_doc_ids)`:
-   - BM25 (k1 = 1.4, b = 0.75), with IDF computed over the allowed chunks only (`_stats`).
-   - Cosine similarity to each query.
-   - Each chunk keeps its best score over the queries (the `search_query` and the original message).
-   - The two rankings are fused with reciprocal rank fusion (k = 60).
-   - A chunk is kept if its BM25 is ≥ 30% of the best (`LEXICAL_RATIO`), or its cosine is
-     ≥ max(0.55, best − 0.12).
+2. **Search only allowed chunks.** `Retriever.search(queries, allowed_doc_ids, question=...)`
+   (`app/retrieval/retriever.py`):
+   - For every query phrasing (the agent's search query and the original message), a keyword search
+     (Pinecone BM25 `TextQuery`) and a semantic search (`EmbedQuery`) run concurrently, 40 candidates
+     each (`CANDIDATES`), both filtered with `doc_id $in` the allowed documents.
+   - Defence in depth: any hit whose chunk is unknown or whose document is not allowed is dropped,
+     whatever the backend returned.
+   - Each chunk keeps its best keyword and semantic score over the queries; all ranked lists are fused
+     with reciprocal rank fusion (k = 60).
+   - A chunk is kept if its keyword score is ≥ 30% of the best (`LEXICAL_RATIO`), or its semantic score
+     is within 0.12 of the best (`DENSE_MARGIN`).
+   - The top 30 fused chunks (`RERANK_CANDIDATES`) are reranked against the user's question
+     (`pc.inference.rerank`, default `bge-reranker-v2-m3`); only those scoring
+     ≥ `PINECONE_RERANK_MIN_SCORE` are returned. An empty `PINECONE_RERANK_MODEL` disables reranking and
+     keeps the fused order.
+   - A failed search or rerank call is logged as a warning and the remaining signals are used; retrieval
+     doesn't raise. With no backend configured, it returns nothing (→ `no_answer`).
 3. **Select context.** `RagEngine.select_sources`:
    - The best chunk of every matching document comes first, then further chunks by score.
    - At most 24 chunks (`MAX_CHUNKS`) and 3 per document (`MAX_CHUNKS_PER_DOC`).
@@ -230,7 +257,6 @@ These cases are asserted in `tests/unit/test_precedence.py` and `tests/integrati
 
 ## 16. Recommended improvements (not implemented)
 
-- Persist chunks and vectors keyed by file hash instead of rebuilding at every start.
 - Group documents into "policy families" so that every version of a matched policy is always retrieved.
 - Compute rule keys or synonyms deterministically, instead of relying only on the extractor's keys.
 - Deterministic accrual and carry-forward projection, instead of LLM arithmetic.

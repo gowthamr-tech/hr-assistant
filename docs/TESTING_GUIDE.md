@@ -4,7 +4,7 @@
 
 - **Framework:** pytest (`requirements-dev.txt`), configured in `pytest.ini` (`testpaths = tests`,
   `-p no:cacheprovider`, DeprecationWarnings ignored).
-- **Size:** 206 collected tests, from 136 test functions (several are parametrised).
+- **Size:** 323 collected tests, from 225 test functions (several are parametrised).
 - **No API key needed:** every LLM call goes to a scripted fake (`tests/fakes.py`).
 - **No dependence on `./data`:** tests build their own synthetic corpus and database
   (`tests/fixtures.py`). One test also ingests the real corpus when `./data` exists.
@@ -13,12 +13,16 @@
 tests/
 ├── conftest.py            # session corpus + KB, per-test DB copy, make_settings, TODAY = 2026-10-16
 ├── fakes.py               # FakeProvider, ScriptedRouter, plan(), fake_extract, fake_compose
+├── fake_search.py         # FakeSearchBackend: in-process stand-in for the Pinecone index
 ├── fixtures.py            # build_corpus (15 docs: md/docx/html/pdf/scanned pdf), build_database (9 employees)
 ├── unit/
 │   ├── test_working_days.py      # 12 functions
 │   ├── test_precedence.py        # 19
 │   ├── test_tools.py             # 18
 │   ├── test_ingestion.py         # 14
+│   ├── test_chunker.py           # 7
+│   ├── test_retriever.py         # 6
+│   ├── test_pinecone_store.py    # 7
 │   └── test_guards_and_pii.py    # 13
 ├── integration/
 │   ├── conftest.py               # chat_factory fixture, Chat helper, check_contract
@@ -34,13 +38,14 @@ tests/
 | Fixture / helper | Scope | What it provides |
 |---|---|---|
 | `corpus_root` | session | A temp folder with `build_corpus` + `build_database` + `verify_and_migrate` |
-| `kb` | session | `run_ingestion` over the fixture corpus (no embeddings; OCR if Tesseract is installed) |
+| `kb` | session | `run_ingestion` over the fixture corpus with `FakeSearchBackend` (no network or Pinecone key; OCR if Tesseract is installed) |
 | `db_path`, `conn` | function | **A fresh copy of the fixture DB per test**, so mutations never leak between tests |
-| `settings` | function | `make_settings`: `llm_provider="fake"`, `APP_TODAY=2026-10-16`, embeddings off |
+| `settings` | function | `make_settings`: `llm_provider="fake"`, `APP_TODAY=2026-10-16`, no Pinecone key |
 | `chat_factory` | function | Calls `main.initialise` with a fake LLM and the shared `kb`, returns a `Chat` wrapper over `TestClient`; every response passes through `check_contract` (route rules) |
 | `plan(...)` | helper | Builds a full `ROUTER_SCHEMA`-shaped plan |
 | `ScriptedRouter` | helper | Maps message substrings to plans (stands in for LLM call 1) |
 | `fake_extract` / `fake_compose` | helpers | Deterministic stand-ins for calls 2 and 3, driven by regexes over the source text |
+| `FakeSearchBackend` | helper | Emulates Pinecone keyword search with in-process BM25 (stemmed, stop words removed) and honours the `doc_id` filter; no semantic hits and no reranking unless a test supplies them, so ranking is deterministic |
 | `FakeProvider.calls` | spy | Records every system and user prompt, used to assert what an LLM would have seen |
 
 **Fixture people** (synthetic): `E100` hr; `E200` manager of `E201`, `E202`; `E203` reports to `E300`;
@@ -62,6 +67,9 @@ tests/
 | `unit/test_precedence.py` | All three worked-example cases; authority, scope, recency; unresolved conflict; agreement isn't conflict; per-band values; wording vs negation; upcoming changes; eligibility per role, region and date |
 | `unit/test_tools.py` | Permission matrix (10 cases); no phone in results; team-leave rules and overlap edges; apply success, dry run, every rejection code; concurrency (no overdraw, no double booking); cancel rules and balance restoration |
 | `unit/test_ingestion.py` | Every format; OCR; heading locators; header, footer and title removal; metadata tables; DOCX tables; holiday extraction; date parsing; table split with repeated header; malformed manifest; bad files; real corpus (skipped if `./data` or Tesseract is missing) |
+| `unit/test_chunker.py` | Heading path follows levels; long sections split with overlap within the token limits; no chunk is only overlap; pages not straddled without headings; tables not overlapped; over-long sentence hard-split; list lines keep their breaks |
+| `unit/test_retriever.py` | Indexed text carries title and section path; keyword ranking and filtering; semantic hits fused and restricted ones dropped; rerank order and score floor; failed calls degrade instead of raising; no backend or no access returns nothing |
+| `unit/test_pinecone_store.py` | Against a fake Pinecone client: index created with integrated embedding and full-text search; index without `chunk_text` refused; incremental sync; unchanged corpus sends nothing; searches filter on allowed documents; rerank and disabled rerank; empty namespace refused |
 | `unit/test_guards_and_pii.py` | Confirm / reject phrases; manipulation and bulk regexes (including false-positive checks); leave-type detection; date table; masking and scrubbing |
 | `integration/test_chat_api.py` | HTTP codes; health readiness; session ownership; RAG precedence end to end; historical; conflict; scanned memo by scope; `no_answer`; off-topic; injection; manipulation before the LLM; identity claims; LLM outage; every role's reads; bulk; team leave; personal data; hybrid; the whole confirmation workflow (propose, confirm, change, discard, "no", skip attempt, cross-session, revalidation); cancel flows; modified corpus; UI page |
 | `security/test_access_and_pii.py` | Restricted text never in any prompt (per role); no corpus text in system prompts; no names, emails or phones in the log file; no phone in responses |
@@ -100,7 +108,7 @@ docker compose run --rm --no-deps --entrypoint "" assistant python -m pytest -q 
 - Real LLM behaviour: rule-key consistency, answer wording, classification accuracy.
 - Provider adapters against live APIs (Anthropic, OpenAI and Gemini request shapes).
 - `docker compose up` startup time and the entrypoint's uid switching.
-- Dense retrieval quality (tests run with embeddings disabled).
+- Retrieval against a live Pinecone index: semantic search and reranking quality (tests use `FakeSearchBackend`, which does keyword search only).
 - Latency under the 30 s limit with real providers.
 - Concurrent requests through HTTP (concurrency is tested at the tool level).
 
