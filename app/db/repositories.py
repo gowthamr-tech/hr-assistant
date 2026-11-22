@@ -398,3 +398,22 @@ def holidays_for_doc(conn: sqlite3.Connection, doc_id: str) -> list[tuple[str, s
         "SELECT holiday_date, name FROM assistant_holidays WHERE doc_id = ? ORDER BY holiday_date", (doc_id,)
     ).fetchall()
     return [(r["holiday_date"], r["name"]) for r in rows]
+
+def _like(text: str) -> str:
+    """A LIKE pattern that treats % and _ typed by the user as normal characters."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def search_movies(conn: sqlite3.Connection, text: str, year: Optional[int], limit: int = 5) -> list[dict]:
+    """One query over title, director, actors and genres. An exact title match comes first."""
+    rows = conn.execute(
+        """SELECT title, year, director, genres, actors, plot
+             FROM assistant_movies
+            WHERE (:text = '' OR title LIKE :p ESCAPE '\\' OR director LIKE :p ESCAPE '\\'
+                   OR actors LIKE :p ESCAPE '\\' OR genres LIKE :p ESCAPE '\\')
+              AND (:year IS NULL OR year = :year)
+            ORDER BY (lower(title) = lower(:text)) DESC, year DESC
+            LIMIT :limit""",
+        {"text": text, "p": _like(text), "year": year, "limit": limit}).fetchall()
+    return [dict(r) for r in rows]

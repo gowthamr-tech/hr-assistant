@@ -40,7 +40,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from app import metrics
-from app.agents import leave_agent, people, policy_agent, ticket_agent, triage_agent
+from app.agents import leave_agent, people, policy_agent, ticket_agent, triage_agent, movie_agent
 from app.agents.base import ChatResult, clarify, refuse
 from app.agents.runtime import AgentOutcome, Conversation, Turn, build_team, owner_opening, run_agent
 from app.config import Settings
@@ -99,7 +99,7 @@ class Orchestrator:
         self.settings = settings
         self.rag = RagEngine(kb, llm, settings.max_corpus_tokens)
         self.team = build_team([triage_agent.agent(), policy_agent.agent(self.rag), leave_agent.agent(),
-                                ticket_agent.agent()])
+                                ticket_agent.agent(), movie_agent.agent()])
         self._executors = {**{n: leave_agent.execute for n in leave_agent.WRITE_TOOLS},
                            **{n: ticket_agent.execute for n in ticket_agent.WRITE_TOOLS}}
         self._proposal_text = {**leave_agent.PROPOSAL_TEXT, **ticket_agent.PROPOSAL_TEXT}
@@ -166,6 +166,7 @@ class Orchestrator:
         g = StateGraph(TurnState)
         names = list(self.team)
         g.add_node("execute_pending", self._node_execute_pending)
+        print("This is First entry of agents om namachivaya potri", list(g.nodes))
         g.add_node("discard_pending", lambda s: {"result": clarify(R.PROPOSAL_DISCARDED)})
         g.add_node("guards", self._node_guards)
         for name in names:

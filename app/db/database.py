@@ -56,6 +56,16 @@ CREATE TABLE IF NOT EXISTS assistant_tickets (
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assistant_movies (
+    movie_id INTEGER PRIMARY KEY,
+    title    TEXT NOT NULL,
+    year     INTEGER NOT NULL,
+    director TEXT NOT NULL DEFAULT '',
+    genres   TEXT NOT NULL DEFAULT '',
+    actors   TEXT NOT NULL DEFAULT '',
+    plot     TEXT NOT NULL DEFAULT '',
+    UNIQUE (title, year)
+);
 CREATE INDEX IF NOT EXISTS idx_assistant_tickets_employee ON assistant_tickets(employee_id, status);
 CREATE INDEX IF NOT EXISTS idx_assistant_tickets_status ON assistant_tickets(status, assignee_id);
 CREATE TABLE IF NOT EXISTS assistant_ticket_events (

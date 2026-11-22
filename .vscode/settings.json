@@ -1,0 +1,6 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.languageServer": "Pylance",
+  "python.analysis.extraPaths": ["${workspaceFolder}"],
+  "editor.gotoLocation.multipleDefinitions": "goto"
+}
