@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documents &amp; Chunks</title>
+<!-- Self-contained like index.html: the CSP for this page allows only inline script/style and same-origin
+     fetches (/admin/*). Identity is sent as X-Employee-Id (AUTH_MODE=header) and must be an HR employee. -->
+<style>
+  :root {
+    --bg:#f5f6f8; --surface:#ffffff; --surface-2:#f0f2f5; --text:#17202b; --muted:#5f6b7a; --line:#e2e6eb;
+    --accent:#0f766e; --accent-hover:#0b5f59; --accent-soft:#e3f3f1; --accent-text:#ffffff;
+    --ok:#15803d; --ok-soft:#e6f4ea; --warn:#a16207; --warn-soft:#fdf4dc; --err:#b42318; --err-soft:#fdecea;
+    --info:#1d4ed8; --info-soft:#e8effd; --overlap:#fde68a; --overlap-text:#3b2f00; --code:#f6f8fa;
+    --shadow:0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08); --radius:14px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg:#0e1319; --surface:#161d25; --surface-2:#1d2630; --text:#e6ebf0; --muted:#97a3b0; --line:#28323d;
+    --accent:#2dd4bf; --accent-hover:#5eead4; --accent-soft:#12302d; --accent-text:#05201d;
+    --ok:#4ade80; --ok-soft:#13291c; --warn:#facc15; --warn-soft:#2d2610; --err:#f87171; --err-soft:#341a1a;
+    --info:#93b4ff; --info-soft:#182540; --overlap:#5b4a12; --overlap-text:#fff3c4; --code:#121920;
+    --shadow:0 1px 2px rgba(0,0,0,.4);
+  } }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
+  button, input, select { font:inherit; color:inherit; }
+  button { cursor:pointer; }
+  a { color:var(--accent); }
+  .mono { font-family:var(--mono); font-size:12.5px; }
+  .muted { color:var(--muted); }
+
+  /* ---------- top bar ---------- */
+  .topbar { display:flex; align-items:center; gap:14px; padding:12px 24px; background:var(--surface); border-bottom:1px solid var(--line);
+            position:sticky; top:0; z-index:5; flex-wrap:wrap; }
+  .brand-mark { width:32px; height:32px; border-radius:9px; background:linear-gradient(135deg,#14b8a6,#0f766e); display:grid; place-items:center; color:#fff; flex:none; }
+  .topbar h1 { font-size:16px; margin:0; font-weight:650; }
+  .topbar .sub { font-size:12.5px; color:var(--muted); }
+  .top-right { margin-left:auto; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .status { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--warn); flex:none; }
+  .dot.ok { background:var(--ok); } .dot.err { background:var(--err); }
+  .who { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }
+  .who input { width:84px; border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:4px 8px; font-family:var(--mono); font-size:12px; }
+  .btn { border:1px solid var(--line); background:var(--surface); border-radius:9px; padding:6px 12px; font-size:13px; display:inline-flex; gap:6px; align-items:center; text-decoration:none; color:var(--text); }
+  .btn:hover { border-color:var(--muted); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-text); font-weight:600; }
+  .btn.primary:hover { background:var(--accent-hover); }
+  .btn.danger { color:var(--err); }
+  .btn:disabled { opacity:.55; cursor:not-allowed; }
+
+  /* ---------- layout ---------- */
+  .layout { display:grid; grid-template-columns:minmax(300px, 360px) minmax(0,1fr); gap:18px; padding:18px 24px 40px; max-width:1500px; margin:0 auto; align-items:start; }
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); }
+  .card-h { display:flex; align-items:center; gap:8px; padding:12px 16px; border-bottom:1px solid var(--line); }
+  .card-h h2 { font-size:14px; margin:0; font-weight:650; }
+  .card-b { padding:14px 16px; }
+  .left { display:flex; flex-direction:column; gap:18px; position:sticky; top:70px; max-height:calc(100vh - 88px); min-height:0; }
+  .left .list-card { display:flex; flex-direction:column; min-height:0; flex:1; }
+
+  /* ---------- upload ---------- */
+  .drop { border:1.5px dashed var(--line); border-radius:12px; padding:16px; text-align:center; color:var(--muted); background:var(--surface-2); transition:.15s; cursor:pointer; }
+  .drop:hover, .drop.over { border-color:var(--accent); background:var(--accent-soft); color:var(--text); }
+  .drop b { color:var(--text); display:block; font-size:13.5px; margin:4px 0 2px; word-break:break-all; }
+  .drop small { font-size:11.5px; }
+  .form { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+  .form label { display:flex; flex-direction:column; gap:4px; font-size:11.5px; color:var(--muted); font-weight:600; letter-spacing:.2px; }
+  .form .full { grid-column:1 / -1; }
+  .form input, .form select { border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:7px 9px; font-size:13px; font-weight:400; color:var(--text); min-width:0; }
+  .form input:focus, .form select:focus, .who input:focus, .search:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:transparent; }
+  .regions { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip-check { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--line); border-radius:999px; padding:3px 10px 3px 7px; font-size:12px; font-weight:500; color:var(--text); cursor:pointer; }
+  .chip-check input { margin:0; accent-color:var(--accent); }
+  .form-actions { display:flex; align-items:center; gap:10px; margin-top:12px; }
+  .msg { font-size:12.5px; margin-top:10px; padding:8px 10px; border-radius:8px; }
+  .msg.err { background:var(--err-soft); color:var(--err); } .msg.ok { background:var(--ok-soft); color:var(--ok); }
+
+  /* ---------- document list ---------- */
+  .search { width:100%; border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:7px 10px; font-size:13px; }
+  .doc-list { overflow-y:auto; padding:6px; min-height:120px; }
+  .doc-row { display:flex; flex-direction:column; gap:3px; width:100%; text-align:left; border:0; background:transparent; padding:9px 10px; border-radius:9px; }
+  .doc-row:hover { background:var(--surface-2); }
+  .doc-row[aria-current="true"] { background:var(--accent-soft); }
+  .doc-row .t { font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .doc-row .m { display:flex; gap:6px; align-items:center; font-size:11.5px; color:var(--muted); flex-wrap:wrap; }
+  .badge { display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:600; padding:1px 8px; border-radius:999px; background:var(--surface-2); color:var(--muted); white-space:nowrap; }
+  .badge.ok { background:var(--ok-soft); color:var(--ok); } .badge.failed { background:var(--err-soft); color:var(--err); }
+  .badge.processing, .badge.queued { background:var(--info-soft); color:var(--info); }
+  .badge.warn { background:var(--warn-soft); color:var(--warn); }
+  .spin { width:10px; height:10px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+
+  /* ---------- detail ---------- */
+  .main-tabs { display:flex; gap:4px; margin-bottom:14px; }
+  .tab { border:0; background:transparent; padding:7px 14px; border-radius:9px; font-weight:600; font-size:13px; color:var(--muted); }
+  .tab:hover { color:var(--text); background:var(--surface-2); }
+  .tab[aria-selected="true"] { background:var(--surface); color:var(--text); box-shadow:var(--shadow); border:1px solid var(--line); }
+  .empty { padding:60px 24px; text-align:center; color:var(--muted); }
+  .empty h3 { color:var(--text); margin:8px 0 4px; font-size:16px; }
+  .doc-head { padding:18px 20px; display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; }
+  .doc-head h2 { margin:0 0 4px; font-size:19px; line-height:1.3; }
+  .doc-head .ids { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .doc-head .actions { margin-left:auto; display:flex; gap:8px; }
+  .err-banner { margin:0 20px 16px; padding:10px 12px; border-radius:10px; background:var(--err-soft); color:var(--err); font-size:13px; }
+
+  .pipeline { display:grid; grid-template-columns:repeat(6, minmax(0,1fr)); gap:0; margin:0 20px 18px; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .stage { padding:10px 12px; border-right:1px solid var(--line); position:relative; background:var(--surface); min-width:0; }
+  .stage:last-child { border-right:0; }
+  .stage .n { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.6px; font-weight:600; display:flex; gap:6px; align-items:center; }
+  .stage .v { font-size:18px; font-weight:700; margin-top:2px; font-variant-numeric:tabular-nums; }
+  .stage .d { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .stage.done .n::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--ok); }
+  .stage.fail { background:var(--err-soft); } .stage.fail .n::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--err); }
+  .stage.run .n::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--info); animation:pulse 1s infinite; }
+  .stage.idle { opacity:.5; }
+  @keyframes pulse { 50% { opacity:.3; } }
+
+  .dist { margin:0 20px 18px; }
+  .dist-h { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-bottom:10px; gap:10px; flex-wrap:wrap; }
+  .bars { position:relative; height:84px; display:flex; align-items:flex-end; gap:2px; border-bottom:1px solid var(--line); padding-top:4px; }
+  .bars .bar { flex:1 1 0; min-width:2px; max-width:22px; background:var(--accent); opacity:.8; border-radius:3px 3px 0 0; border:0; padding:0; }
+  .bars .bar:hover { opacity:1; }
+  .bars .bar.dup { background:var(--muted); opacity:.35; }
+  .bars .line { position:absolute; left:0; right:0; border-top:1px dashed var(--muted); pointer-events:none; }
+  .bars .line span { position:absolute; right:0; top:1px; line-height:12px; font-size:10px; color:var(--muted); background:var(--surface); padding:0 3px; }
+
+  .sub-tabs { display:flex; gap:2px; padding:0 14px; border-bottom:1px solid var(--line); overflow-x:auto; }
+  .sub-tab { border:0; background:transparent; padding:10px 12px; font-size:13px; font-weight:600; color:var(--muted); border-bottom:2px solid transparent; white-space:nowrap; }
+  .sub-tab[aria-selected="true"] { color:var(--accent); border-bottom-color:var(--accent); }
+  .sub-tab .c { font-weight:500; font-size:11px; background:var(--surface-2); border-radius:999px; padding:0 6px; margin-left:4px; color:var(--muted); }
+  .pane { padding:16px 20px 20px; }
+  .toolbar { display:flex; gap:10px; align-items:center; margin-bottom:12px; flex-wrap:wrap; font-size:12.5px; }
+  .toolbar .search { max-width:280px; }
+  .toolbar select { border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:6px 8px; font-size:12.5px; max-width:320px; }
+  .toolbar label { display:flex; gap:6px; align-items:center; color:var(--muted); }
+
+  /* log */
+  .log { font-family:var(--mono); font-size:12px; border:1px solid var(--line); border-radius:10px; background:var(--code); max-height:560px; overflow:auto; }
+  .ev { display:grid; grid-template-columns:76px 62px 74px minmax(0,1fr); gap:10px; padding:5px 12px; border-bottom:1px solid var(--line); align-items:baseline; }
+  .ev:last-child { border-bottom:0; }
+  .ev .ts { color:var(--muted); font-variant-numeric:tabular-nums; }
+  .ev .lv { font-weight:700; text-transform:uppercase; font-size:10.5px; }
+  .ev .st { color:var(--muted); }
+  .ev .ms { white-space:pre-wrap; word-break:break-word; }
+  .ev.info .lv { color:var(--info); } .ev.warning .lv { color:var(--warn); } .ev.error .lv { color:var(--err); }
+  .ev.error { background:var(--err-soft); } .ev.debug { color:var(--muted); } .ev.debug .lv { color:var(--muted); }
+  .ev .doc { color:var(--accent); cursor:pointer; text-decoration:underline; text-underline-offset:2px; border:0; background:none; padding:0; font:inherit; }
+  .ev.act { grid-template-columns:150px 62px 74px minmax(0,1fr); }
+
+  /* blocks */
+  .blocks { display:flex; flex-direction:column; gap:6px; }
+  .blk { display:grid; grid-template-columns:72px minmax(0,1fr); gap:12px; padding:8px 10px; border-radius:8px; border:1px solid transparent; }
+  .blk:hover { border-color:var(--line); }
+  .blk .k { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.5px; color:var(--muted); padding-top:2px; }
+  .blk .k small { display:block; font-weight:500; text-transform:none; letter-spacing:0; }
+  .blk.heading .k { color:var(--accent); }
+  .blk.heading .x { font-weight:700; }
+  .blk.table .k { color:var(--info); }
+  .blk .x { white-space:pre-wrap; word-break:break-word; }
+  .page-sep { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.6px; margin:8px 0 2px; }
+  .page-sep::after { content:""; flex:1; border-top:1px dashed var(--line); }
+  table.t { border-collapse:collapse; font-size:12.5px; width:100%; }
+  table.t th, table.t td { border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+  table.t th { background:var(--surface-2); font-weight:600; }
+  .tbl-wrap { overflow-x:auto; }
+
+  /* sections */
+  .sec-row { cursor:pointer; }
+  .sec-row:hover td { background:var(--surface-2); }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .path { display:flex; flex-wrap:wrap; gap:2px 4px; align-items:center; }
+  .path span + span::before { content:"›"; color:var(--muted); margin-right:4px; }
+
+  /* chunks */
+  .chunks { display:flex; flex-direction:column; gap:12px; }
+  .chunk { border:1px solid var(--line); border-radius:12px; overflow:hidden; scroll-margin-top:84px; }
+  .chunk.flash { outline:2px solid var(--accent); }
+  .chunk.dup { opacity:.6; }
+  .chunk-h { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; padding:9px 12px; background:var(--surface-2); border-bottom:1px solid var(--line); font-size:12px; }
+  .chunk-h .id { font-family:var(--mono); font-weight:700; font-size:12.5px; }
+  .tok { display:flex; align-items:center; gap:6px; color:var(--muted); }
+  .tok .meter { width:70px; height:6px; border-radius:99px; background:var(--line); overflow:hidden; }
+  .tok .meter i { display:block; height:100%; background:var(--accent); }
+  .chunk-h .loc { margin-left:auto; color:var(--muted); }
+  .chunk-path { padding:7px 12px 0; font-size:11.5px; color:var(--muted); }
+  .chunk-body { padding:8px 12px 12px; white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.55; }
+  .chunk-body .hp { color:var(--muted); font-family:var(--mono); font-size:12px; }
+  mark.ov { background:var(--overlap); color:var(--overlap-text); border-radius:3px; padding:0 1px; }
+  .legend { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }
+  .legend mark { font-size:11px; }
+  .note { font-size:12.5px; color:var(--muted); margin:0 0 12px; }
+
+  @media (max-width: 960px) {
+    .layout { grid-template-columns:minmax(0,1fr); padding:14px 16px 32px; }
+    .left { position:static; max-height:none; }
+    .left .list-card .doc-list { max-height:340px; }
+    .pipeline { grid-template-columns:repeat(3, minmax(0,1fr)); }
+    .stage:nth-child(3) { border-right:0; }
+    .stage:nth-child(-n+3) { border-bottom:1px solid var(--line); }
+    .topbar { padding:10px 16px; }
+    .ev, .ev.act { grid-template-columns:minmax(0,1fr); gap:0; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h4"/></svg></div>
+  <div>
+    <h1>Documents &amp; chunks</h1>
+    <div class="sub">Upload HR documents and see how each one is converted, split and indexed</div>
+  </div>
+  <div class="top-right">
+    <span class="status" id="totals"></span>
+    <span class="status"><span class="dot" id="dot"></span><span id="statusText">Checking…</span></span>
+    <label class="who" title="Documents can be managed by HR employees only">Acting as <input id="empId" spellcheck="false" autocomplete="off"></label>
+    <a class="btn" href="/">← Assistant</a>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="left">
+    <section class="card">
+      <div class="card-h"><h2>Upload a document</h2></div>
+      <div class="card-b">
+        <input type="file" id="file" accept=".pdf,.docx,.html,.htm,.md,.markdown,.txt" hidden>
+        <div class="drop" id="drop" role="button" tabindex="0">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4"/></svg>
+          <b id="dropName">Drop a file here or click to choose</b>
+          <small id="dropHint">PDF, Word (.docx), HTML, Markdown or text · up to 25 MB</small>
+        </div>
+        <form class="form" id="form" autocomplete="off">
+          <label class="full">Title <input id="fTitle" required maxlength="200" placeholder="e.g. Remote Work Policy"></label>
+          <label>Document ID <input id="fId" required maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="POL-REMOTE-WORK" class="mono"></label>
+          <label>Type <select id="fType"></select></label>
+          <label>Effective date <input id="fDate" type="date" required></label>
+          <label>Who can read it <select id="fAccess"><option value="all">Everyone</option><option value="managers">Managers + HR</option><option value="hr">HR only</option></select></label>
+          <div class="full"><label style="margin-bottom:4px">Regions</label>
+            <div class="regions" id="fRegions"></div>
+          </div>
+        </form>
+        <div class="form-actions">
+          <button class="btn primary" id="uploadBtn" type="button" disabled>Upload &amp; process</button>
+          <button class="btn" id="clearBtn" type="button" hidden>Clear</button>
+        </div>
+        <div class="msg" id="uploadMsg" hidden></div>
+      </div>
+    </section>
+
+    <section class="card list-card">
+      <div class="card-h"><h2>Documents</h2><span class="badge" id="docCount">0</span></div>
+      <div class="card-b" style="padding-bottom:6px"><input class="search" id="docSearch" type="search" placeholder="Filter by title, ID or file"></div>
+      <div class="doc-list" id="docList"></div>
+    </section>
+  </aside>
+
+  <main>
+    <div class="main-tabs" role="tablist">
+      <button class="tab" role="tab" data-main="doc" aria-selected="true" type="button">Document</button>
+      <button class="tab" role="tab" data-main="activity" aria-selected="false" type="button">Activity log</button>
+    </div>
+    <section class="card" id="docView">
+      <div class="empty" id="docEmpty">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>
+        <h3>Pick a document</h3>
+        <div>Choose one from the list, or upload a new one, to see its processing log, the text extracted from it, its sections and every chunk.</div>
+      </div>
+      <div id="docBody" hidden></div>
+    </section>
+    <section class="card" id="activityView" hidden>
+      <div class="card-h"><h2>Activity log</h2><span class="muted" style="font-size:12px">Every ingestion step across all documents, newest last</span>
+        <label class="legend" style="margin-left:auto"><input type="checkbox" id="actFollow" checked> Follow</label></div>
+      <div class="pane">
+        <div class="toolbar">
+          <input class="search" id="actSearch" type="search" placeholder="Filter messages or document IDs">
+          <select id="actLevel"><option value="">All levels</option><option value="warning">Warnings and errors</option><option value="error">Errors only</option></select>
+        </div>
+        <div class="log" id="actLog"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const REGIONS = ["GLOBAL", "IN", "US", "DE"];
+const DEFAULT_HR = "E1001";
+const MAX_TOKENS = 400, TARGET_TOKENS = 320;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+const state = { docs: [], selected: null, detail: null, subTab: "log", showDebug: false, chunkFilter: "", sectionFilter: "",
+  pollTimer: null, file: null, activity: [], actLast: 0, actTimer: null, main: "doc" };
+
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function fmtBytes(n) { if (n == null) return "—"; return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : (n / 1024).toFixed(1) + " KB"; }
+function fmtTime(iso) { try { return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); } catch { return iso; } }
+function fmtDateTime(iso) { try { return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }); } catch { return iso; } }
+function statusBadge(s) {
+  const label = { ok: "Indexed", failed: "Failed", processing: "Processing", queued: "Queued" }[s] || s;
+  const spin = s === "processing" || s === "queued" ? '<span class="spin"></span>' : "";
+  return `<span class="badge ${esc(s)}">${spin}${esc(label)}</span>`;
+}
+const busy = (s) => s === "processing" || s === "queued";
+
+// ---------- identity ----------
+const empInput = $("empId");
+empInput.value = store.get("hr.docs.emp") || DEFAULT_HR;
+empInput.addEventListener("change", () => { empInput.value = empInput.value.trim().toUpperCase(); store.set("hr.docs.emp", empInput.value); refreshAll(); });
+
+async function api(path, opts = {}) {
+  const headers = { "X-Employee-Id": empInput.value.trim(), ...(opts.headers || {}) };
+  const r = await fetch(path, { ...opts, headers });
+  let body = null;
+  try { body = await r.json(); } catch { /* non-JSON */ }
+  if (!r.ok) {
+    const err = new Error((body && body.detail) || `HTTP ${r.status}`);
+    err.status = r.status; throw err;
+  }
+  return body;
+}
+
+function authHint(e) {
+  if (e.status === 403) return `${e.message}. Enter an HR employee ID (for example ${DEFAULT_HR}) under “Acting as”.`;
+  if (e.status === 401) return `${e.message}. Enter a valid HR employee ID under “Acting as”.`;
+  if (e.status === 404) return "Document management is turned off on this server (DOCUMENTS_ADMIN_ENABLED).";
+  if (e.status === 503) return "The service is still starting (ingesting the corpus). This page will refresh when it is ready.";
+  return e.message;
+}
+
+// ---------- health ----------
+async function health() {
+  let ok = false, text = "Unavailable";
+  try { const r = await fetch("/health"); const b = await r.json(); ok = r.ok; text = ok ? "Ready" : (b.status === "starting" ? "Starting…" : "Start-up failed"); }
+  catch { /* offline */ }
+  $("dot").className = "dot" + (ok ? " ok" : text === "Starting…" ? "" : " err");
+  $("statusText").textContent = text;
+  return ok;
+}
+
+// ---------- document list ----------
+async function loadDocs() {
+  try {
+    const data = await api("/admin/documents");
+    state.docs = data.documents;
+    const t = data.totals;
+    const sync = t.index_synced ? `${esc(t.search_backend)} synced` : (t.search_backend === "none" ? "no search index" : `${esc(t.search_backend)} not synced`);
+    $("totals").innerHTML = `${t.documents} docs · ${t.chunks} chunks${t.failed ? ` · <span style="color:var(--err)">${t.failed} failed</span>` : ""} · ${sync}`;
+    if (!$("fType").options.length) {
+      $("fType").innerHTML = data.options.doc_types.map((d) => `<option value="${esc(d)}"${d === "policy" ? " selected" : ""}>${esc(d)}</option>`).join("");
+    }
+    renderDocList();
+    return true;
+  } catch (e) {
+    $("docList").innerHTML = `<div class="msg err">${esc(authHint(e))}</div>`;
+    $("docCount").textContent = "0";
+    return false;
+  }
+}
+
+function renderDocList() {
+  const q = $("docSearch").value.trim().toLowerCase();
+  const rows = state.docs.filter((d) => !q || [d.title, d.doc_id, d.file].some((v) => String(v || "").toLowerCase().includes(q)));
+  $("docCount").textContent = String(state.docs.length);
+  $("docList").innerHTML = rows.map((d) => `
+    <button class="doc-row" type="button" data-id="${esc(d.doc_id)}" aria-current="${d.doc_id === state.selected}">
+      <span class="t" title="${esc(d.title)}">${esc(d.title || d.doc_id)}</span>
+      <span class="m"><span class="mono">${esc(d.doc_id)}</span> ${statusBadge(d.status)}
+        ${d.status === "ok" ? `<span>${d.chunks} chunks</span>` : ""}
+        <span>${esc(d.format || "")}</span>${d.used_ocr ? '<span class="badge warn">OCR</span>' : ""}
+        ${d.source === "upload" ? '<span class="badge">uploaded</span>' : ""}</span>
+    </button>`).join("") || `<div class="muted" style="padding:14px">No documents match.</div>`;
+}
+$("docSearch").addEventListener("input", renderDocList);
+$("docList").addEventListener("click", (ev) => {
+  const row = ev.target.closest(".doc-row"); if (row) selectDoc(row.dataset.id);
+});
+
+// ---------- detail ----------
+async function selectDoc(id, opts = {}) {
+  if (state.selected !== id) { state.chunkFilter = ""; state.sectionFilter = ""; if (!opts.keepTab) state.subTab = "log"; }
+  state.selected = id;
+  setMain("doc");
+  renderDocList();
+  clearTimeout(state.pollTimer);
+  try {
+    state.detail = await api(`/admin/documents/${encodeURIComponent(id)}`);
+  } catch (e) {
+    state.detail = null;
+    $("docEmpty").hidden = true; $("docBody").hidden = false;
+    $("docBody").innerHTML = `<div class="pane"><div class="msg err">${esc(authHint(e))}</div></div>`;
+    return;
+  }
+  renderDetail();
+  if (busy(state.detail.status)) {
+    state.pollTimer = setTimeout(() => selectDoc(id, { keepTab: true }), 700);
+  } else if (opts.fromUpload) {
+    loadDocs();
+  }
+}
+
+function stageInfo(d) {
+  const ev = d.events || [];
+  const has = (stage) => ev.some((e) => e.stage === stage);
+  const failedAt = d.status === "failed" ? (ev.filter((e) => e.level === "error").pop() || {}).stage : null;
+  const kinds = d.block_kinds || {};
+  const indexEv = ev.filter((e) => e.stage === "index").pop();
+  const st = (stage, doneCond) => failedAt === stage ? "fail" : doneCond ? "done" : busy(d.status) ? "run" : "idle";
+  const extracted = d.blocks > 0;
+  const syncDone = d.status === "ok" && (d.source !== "upload" || has("index"));
+  const indexDetail = indexEv ? indexEv.message.replace(/^Index synced: /, "") : (d.source === "upload" ? "" : "synced with corpus");
+  return [
+    { n: "Read", v: fmtBytes(d.file_bytes), d: d.format || "", s: st("read", has("extract") || extracted) },
+    { n: "Extract", v: d.blocks, d: `${kinds.heading || 0} hd · ${kinds.text || 0} txt · ${kinds.table || 0} tbl${d.pages ? ` · ${d.pages} pp` : ""}`, s: st("extract", extracted) },
+    { n: "Sections", v: d.sections, d: "by heading hierarchy", s: st("sections", d.sections > 0) },
+    { n: "Chunks", v: d.chunks, d: d.chunks ? `${d.tokens_min}–${d.tokens_max} tok · avg ${d.tokens_avg}` : "", s: st("chunk", (d.chunks_detail || []).length > 0) },
+    { n: "Dedupe", v: d.duplicates_dropped, d: "duplicates dropped", s: st("dedupe", has("done") || d.status === "ok") },
+    { n: "Index", v: d.status === "ok" ? "✓" : "—", d: indexDetail, s: failedAt === "index" ? "fail" : syncDone ? "done" : busy(d.status) ? "run" : "idle" },
+  ];
+}
+
+function renderDetail() {
+  const d = state.detail;
+  $("docEmpty").hidden = true; $("docBody").hidden = false;
+  const metaChips = [d.doc_type, (d.regions || []).join(", "), d.effective_date ? `effective ${d.effective_date}` : "", d.access_level ? `access: ${d.access_level}` : ""]
+    .filter(Boolean).map((x) => `<span class="badge">${esc(x)}</span>`).join("");
+  const chunks = d.chunks_detail || [];
+  const counts = { log: (d.events || []).filter((e) => state.showDebug || e.level !== "debug").length, blocks: d.blocks, sections: d.sections, chunks: chunks.length, holidays: d.holidays };
+  const tabs = [["log", "Processing log"], ["blocks", "Converted text"], ["sections", "Sections"], ["chunks", "Chunks"]];
+  if (d.holidays) tabs.push(["holidays", "Holidays"]);
+  if (!tabs.some(([k]) => k === state.subTab)) state.subTab = "log";
+
+  $("docBody").innerHTML = `
+    <div class="doc-head">
+      <div style="min-width:0;flex:1">
+        <h2>${esc(d.title || d.doc_id)}</h2>
+        <div class="ids"><span class="mono">${esc(d.doc_id)}</span><span class="muted">·</span><span class="mono muted">${esc(d.file)}</span>
+          ${statusBadge(d.status)}${d.live ? "" : '<span class="badge warn">not live</span>'}${d.used_ocr ? '<span class="badge warn">OCR used</span>' : ""}${metaChips}</div>
+        <div class="muted" style="font-size:12px;margin-top:6px">${d.source === "upload" ? "Uploaded" : "Ingested at start-up"} ${esc(fmtDateTime(d.started_at))}${d.finished_at ? ` · finished ${esc(fmtTime(d.finished_at))}` : ""}</div>
+      </div>
+      <div class="actions">${busy(d.status) ? "" : `<button class="btn danger" id="delBtn" type="button">Remove</button>`}</div>
+    </div>
+    ${d.error ? `<div class="err-banner"><b>Processing failed.</b> ${esc(d.error)}</div>` : ""}
+    <div class="pipeline">${stageInfo(d).map((s) => `<div class="stage ${s.s}"><div class="n">${esc(s.n)}</div><div class="v">${esc(s.v ?? "—")}</div><div class="d" title="${esc(s.d)}">${esc(s.d)}</div></div>`).join("")}</div>
+    ${chunks.length ? tokenBars(chunks) : ""}
+    <div class="sub-tabs" role="tablist">${tabs.map(([k, label]) => `<button class="sub-tab" role="tab" type="button" data-sub="${k}" aria-selected="${state.subTab === k}">${label}<span class="c">${counts[k] ?? ""}</span></button>`).join("")}</div>
+    <div class="pane" id="pane"></div>`;
+  for (const b of document.querySelectorAll(".sub-tab")) b.onclick = () => { state.subTab = b.dataset.sub; renderDetail(); };
+  for (const b of document.querySelectorAll(".bars .bar")) b.onclick = () => jumpToChunk(b.dataset.id);
+  const del = $("delBtn"); if (del) del.onclick = removeDoc;
+  renderPane();
+}
+
+function tokenBars(chunks) {
+  const max = Math.max(MAX_TOKENS, ...chunks.map((c) => c.token_count));
+  const pct = (v) => (v / max) * 100;
+  return `<div class="dist">
+    <div class="dist-h"><span>Chunk sizes in tokens (click a bar to open that chunk)</span><span>target ${TARGET_TOKENS} · max ${MAX_TOKENS}</span></div>
+    <div class="bars">
+      <div class="line" style="bottom:${pct(MAX_TOKENS)}%"><span>${MAX_TOKENS}</span></div>
+      <div class="line" style="bottom:${pct(TARGET_TOKENS)}%;opacity:.6"><span>${TARGET_TOKENS}</span></div>
+      ${chunks.map((c) => `<button class="bar${c.duplicate_of ? " dup" : ""}" type="button" data-id="${esc(c.chunk_id)}" style="height:${pct(c.token_count)}%" title="${esc(c.chunk_id)} · ${c.token_count} tokens${c.duplicate_of ? " · duplicate (dropped)" : ""}" aria-label="${esc(c.chunk_id)}, ${c.token_count} tokens"></button>`).join("")}
+    </div></div>`;
+}
+
+function jumpToChunk(id) {
+  state.subTab = "chunks"; state.chunkFilter = ""; state.sectionFilter = "";
+  renderDetail();
+  const el = document.querySelector(`.chunk[data-id="${CSS.escape(id)}"]`);
+  if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); }
+}
+
+function renderPane() {
+  const d = state.detail, pane = $("pane");
+  if (state.subTab === "log") {
+    const events = (d.events || []).filter((e) => state.showDebug || e.level !== "debug");
+    pane.innerHTML = `<div class="toolbar"><label><input type="checkbox" id="dbg"${state.showDebug ? " checked" : ""}> Show every section and chunk decision</label>
+      <span class="muted">${busy(d.status) ? "Live — updating as the document is processed…" : ""}</span></div>
+      <div class="log" id="docLog">${events.map(evRow).join("") || '<div class="ev"><span></span><span></span><span></span><span class="ms muted">No events yet.</span></div>'}</div>`;
+    $("dbg").onchange = (e) => { state.showDebug = e.target.checked; renderDetail(); };
+    const log = $("docLog"); log.scrollTop = log.scrollHeight;
+  } else if (state.subTab === "blocks") {
+    pane.innerHTML = `<p class="note">What the extractor read from the file, in reading order. Headings build the section hierarchy; tables stay whole and become Markdown in chunks.</p>${renderBlocks(d.blocks_detail || [])}`;
+  } else if (state.subTab === "sections") {
+    pane.innerHTML = `<p class="note">Blocks grouped under their nearest heading. A chunk never mixes two sections, so its citation (locator) is exact. Click a row to see its chunks.</p>
+      <div class="tbl-wrap"><table class="t"><thead><tr><th class="num">#</th><th>Section path</th><th class="num">Blocks</th><th class="num">Tables</th><th class="num">Units</th><th class="num">Tokens</th><th class="num">Chunks</th></tr></thead><tbody>
+      ${(d.sections_detail || []).map((s) => `<tr class="sec-row" data-i="${s.index}"><td class="num">${s.index + 1}</td><td>${pathHtml(s.path || s.heading)}</td><td class="num">${s.blocks}</td><td class="num">${s.tables}</td><td class="num">${s.units}</td><td class="num">${s.tokens}</td><td class="num">${s.chunk_count}</td></tr>`).join("")}
+      </tbody></table></div>`;
+    for (const r of pane.querySelectorAll(".sec-row")) r.onclick = () => { state.subTab = "chunks"; state.sectionFilter = r.dataset.i; state.chunkFilter = ""; renderDetail(); };
+  } else if (state.subTab === "chunks") {
+    renderChunks(pane);
+  } else if (state.subTab === "holidays") {
+    pane.innerHTML = `<p class="note">Dates read from this calendar into the holiday table, used for working-day counts.</p>
+      <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Holiday</th></tr></thead><tbody>
+      ${(d.holidays_detail || []).map((h) => `<tr><td class="mono">${esc(h.date)}</td><td>${esc(h.name)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+}
+
+function pathHtml(p) {
+  if (!p) return '<span class="muted">(before the first heading)</span>';
+  return `<span class="path">${p.split(" > ").map((x) => `<span>${esc(x)}</span>`).join("")}</span>`;
+}
+
+function evRow(e) {
+  const t = state.main === "activity" ? fmtDateTime(e.at) : `+${(e.elapsed_ms / 1000).toFixed(2)}s`;
+  const doc = state.main === "activity" && e.doc_id ? `<button class="doc" type="button" data-doc="${esc(e.doc_id)}">${esc(e.doc_id)}</button> ` : "";
+  return `<div class="ev ${esc(e.level)}${state.main === "activity" ? " act" : ""}"><span class="ts" title="${esc(e.at)}">${esc(t)}</span><span class="lv">${esc(e.level)}</span><span class="st">${esc(e.stage)}</span><span class="ms">${doc}${esc(e.message)}</span></div>`;
+}
+
+function renderBlocks(blocks) {
+  let out = "", page = null;
+  for (const b of blocks) {
+    if (b.page != null && b.page !== page) { page = b.page; out += `<div class="page-sep">Page ${b.page}</div>`; }
+    const kind = b.kind === "heading" ? `heading<small>level ${b.level || 1}</small>` : b.kind;
+    const body = b.kind === "table" ? `<div class="tbl-wrap">${tableHtml(b.rows)}</div>` : `<div class="x" style="${b.kind === "heading" ? `font-size:${Math.max(13, 17 - (b.level || 1))}px` : ""}">${esc(b.text)}</div>`;
+    out += `<div class="blk ${esc(b.kind)}"><div class="k">${kind}</div>${body}</div>`;
+  }
+  return `<div class="blocks">${out || '<div class="muted">Nothing was extracted.</div>'}</div>`;
+}
+
+function tableHtml(rows) {
+  if (!rows || !rows.length) return "";
+  const [head, ...rest] = rows;
+  return `<table class="t"><thead><tr>${head.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rest.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+function renderChunks(pane) {
+  const d = state.detail, secs = d.sections_detail || [];
+  const inSection = (c) => {
+    if (state.sectionFilter === "") return true;
+    const s = secs[Number(state.sectionFilter)];
+    return s && c.position >= s.first_chunk && c.position < s.first_chunk + s.chunk_count;
+  };
+  const q = state.chunkFilter.toLowerCase();
+  const list = (d.chunks_detail || []).filter((c) => inSection(c) && (!q || c.text.toLowerCase().includes(q) || c.chunk_id.toLowerCase().includes(q)));
+  pane.innerHTML = `
+    <div class="toolbar">
+      <input class="search" id="chunkQ" type="search" placeholder="Search chunk text" value="${esc(state.chunkFilter)}">
+      <select id="secSel"><option value="">All sections</option>${secs.map((s) => `<option value="${s.index}"${String(s.index) === state.sectionFilter ? " selected" : ""}>${s.index + 1}. ${esc((s.path || s.heading || "(no heading)").slice(0, 80))}</option>`).join("")}</select>
+      <span class="legend"><mark class="ov">highlighted</mark> = text repeated from the previous chunk (overlap)</span>
+      <span class="muted" style="margin-left:auto">${list.length} of ${(d.chunks_detail || []).length}</span>
+    </div>
+    <div class="chunks">${list.map(chunkCard).join("") || '<div class="muted">No chunks match.</div>'}</div>`;
+  const qi = $("chunkQ");
+  qi.oninput = () => { state.chunkFilter = qi.value; const pos = qi.selectionStart; renderChunks(pane); const n = $("chunkQ"); n.focus(); n.setSelectionRange(pos, pos); };
+  $("secSel").onchange = (e) => { state.sectionFilter = e.target.value; renderChunks(pane); };
+}
+
+function chunkCard(c) {
+  const prefix = c.heading ? `## ${c.heading}\n` : "";
+  let body = c.text, head = "";
+  if (prefix && body.startsWith(prefix)) { head = prefix; body = body.slice(prefix.length); }
+  let bodyHtml;
+  if (c.overlap_text && body.startsWith(c.overlap_text)) {
+    bodyHtml = `<mark class="ov" title="Repeated from the previous chunk">${esc(c.overlap_text)}</mark>${esc(body.slice(c.overlap_text.length))}`;
+  } else bodyHtml = esc(body);
+  const fill = Math.min(100, (c.token_count / MAX_TOKENS) * 100);
+  return `<article class="chunk${c.duplicate_of ? " dup" : ""}" data-id="${esc(c.chunk_id)}">
+    <div class="chunk-h"><span class="id">${esc(c.chunk_id)}</span>
+      <span class="tok"><span class="meter"><i style="width:${fill}%"></i></span>${c.token_count} tokens</span>
+      ${c.page != null ? `<span class="badge">page ${c.page}</span>` : ""}
+      ${c.overlap_text ? `<span class="badge">overlap</span>` : ""}
+      ${c.duplicate_of ? `<span class="badge warn">dropped: duplicate of ${esc(c.duplicate_of)}</span>` : ""}
+      <span class="loc">cited as “${esc(c.locator)}”</span></div>
+    ${c.section_path ? `<div class="chunk-path">${pathHtml(c.section_path)}</div>` : ""}
+    <div class="chunk-body">${head ? `<span class="hp">${esc(head)}</span>` : ""}${bodyHtml}</div>
+  </article>`;
+}
+
+async function removeDoc() {
+  const d = state.detail;
+  if (!confirm(`Remove “${d.title}” (${d.doc_id})?\n\nIt is deleted from the manifest, the corpus folder and the search index, and the assistant stops using it.`)) return;
+  try {
+    await api(`/admin/documents/${encodeURIComponent(d.doc_id)}`, { method: "DELETE" });
+    state.selected = null; state.detail = null;
+    $("docBody").hidden = true; $("docEmpty").hidden = false;
+    await loadDocs();
+  } catch (e) { alert(authHint(e)); }
+}
+
+// ---------- upload ----------
+const regionsBox = $("fRegions");
+regionsBox.innerHTML = REGIONS.map((r) => `<label class="chip-check"><input type="checkbox" value="${r}"${r === "GLOBAL" ? " checked" : ""}>${r === "GLOBAL" ? "Global" : r}</label>`).join("");
+$("fDate").value = new Date().toISOString().slice(0, 10);
+
+function guessType(name) {
+  const n = name.toLowerCase();
+  if (/holiday|calendar/.test(n)) return "calendar";
+  if (/faq/.test(n)) return "faq"; if (/memo/.test(n)) return "memo"; if (/handbook/.test(n)) return "handbook";
+  if (/addendum/.test(n)) return "addendum"; if (/wiki|how[_-]?to/.test(n)) return "wiki";
+  return "policy";
+}
+function setFile(f) {
+  state.file = f || null;
+  showMsg("");
+  if (!f) { $("dropName").textContent = "Drop a file here or click to choose"; $("dropHint").textContent = "PDF, Word (.docx), HTML, Markdown or text · up to 25 MB"; $("clearBtn").hidden = true; updateUpload(); return; }
+  $("dropName").textContent = f.name; $("dropHint").textContent = `${fmtBytes(f.size)} · click to choose another`;
+  const stem = f.name.replace(/\.[^.]+$/, "");
+  if (!$("fTitle").value) $("fTitle").value = stem.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim().replace(/\b\w/g, (c) => c.toUpperCase());
+  if (!$("fId").value) $("fId").value = stem.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  $("fType").value = guessType(f.name);
+  $("clearBtn").hidden = false;
+  updateUpload();
+}
+function updateUpload() { $("uploadBtn").disabled = !state.file || !$("fId").value.trim() || !$("fTitle").value.trim(); }
+function showMsg(text, kind = "err") { const m = $("uploadMsg"); m.hidden = !text; m.className = `msg ${kind}`; m.textContent = text; }
+for (const id of ["fId", "fTitle"]) $(id).addEventListener("input", updateUpload);
+
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } };
+$("file").onchange = (e) => setFile(e.target.files[0]);
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); });
+$("clearBtn").onclick = () => { $("form").reset(); $("fDate").value = new Date().toISOString().slice(0, 10); $("file").value = ""; setFile(null); };
+
+async function upload(replace = false) {
+  const f = state.file; if (!f) return;
+  const regions = [...regionsBox.querySelectorAll("input:checked")].map((i) => i.value);
+  if (!regions.length) { showMsg("Choose at least one region (Global applies everywhere)."); return; }
+  if (!$("form").reportValidity()) return;
+  const params = new URLSearchParams({ filename: f.name, doc_id: $("fId").value.trim(), title: $("fTitle").value.trim(),
+    doc_type: $("fType").value, regions: regions.join(","), effective_date: $("fDate").value, access_level: $("fAccess").value });
+  if (replace) params.set("replace", "true");
+  $("uploadBtn").disabled = true; showMsg("Uploading…", "ok");
+  try {
+    const res = await api(`/admin/documents?${params}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
+    showMsg(`Uploaded. Processing ${res.doc_id}; follow the log on the right.`, "ok");
+    await loadDocs();
+    state.subTab = "log";
+    selectDoc(res.doc_id, { fromUpload: true, keepTab: true });
+  } catch (e) {
+    if (e.status === 409 && /already exists; upload again/.test(e.message) && confirm(`${$("fId").value} already exists.\n\nReplace it with this file? Its chunks are rebuilt and re-indexed.`)) {
+      return upload(true);
+    }
+    showMsg(authHint(e));
+  } finally { updateUpload(); }
+}
+$("uploadBtn").onclick = () => upload(false);
+
+// ---------- activity ----------
+async function loadActivity() {
+  clearTimeout(state.actTimer);
+  if (state.main !== "activity") return;
+  try {
+    const data = await api(`/admin/activity?since=${state.actLast}`);
+    if (data.events.length) { state.activity = state.activity.concat(data.events).slice(-3000); state.actLast = data.last; renderActivity(); }
+    else if (!state.activity.length) renderActivity();
+  } catch (e) { $("actLog").innerHTML = `<div class="ev"><span></span><span></span><span></span><span class="ms">${esc(authHint(e))}</span></div>`; }
+  state.actTimer = setTimeout(loadActivity, 2500);
+}
+function renderActivity() {
+  const q = $("actSearch").value.trim().toLowerCase(), lv = $("actLevel").value;
+  const keep = (e) => (!lv || (lv === "error" ? e.level === "error" : e.level === "error" || e.level === "warning"))
+    && (!q || e.message.toLowerCase().includes(q) || String(e.doc_id || "").toLowerCase().includes(q));
+  const log = $("actLog");
+  log.innerHTML = state.activity.filter(keep).map(evRow).join("") || '<div class="ev act"><span></span><span></span><span></span><span class="ms muted">No events.</span></div>';
+  if ($("actFollow").checked) log.scrollTop = log.scrollHeight;
+}
+$("actSearch").addEventListener("input", renderActivity);
+$("actLevel").addEventListener("change", renderActivity);
+$("actLog").addEventListener("click", (ev) => { const b = ev.target.closest("[data-doc]"); if (b) selectDoc(b.dataset.doc); });
+
+function setMain(which) {
+  state.main = which;
+  for (const t of document.querySelectorAll(".tab")) t.setAttribute("aria-selected", String(t.dataset.main === which));
+  $("docView").hidden = which !== "doc"; $("activityView").hidden = which !== "activity";
+  if (which === "activity") loadActivity(); else clearTimeout(state.actTimer);
+}
+for (const t of document.querySelectorAll(".tab")) t.onclick = () => setMain(t.dataset.main);
+
+// ---------- start ----------
+async function refreshAll() {
+  const ready = await health();
+  if (!ready) { setTimeout(refreshAll, 3000); $("docList").innerHTML = `<div class="muted" style="padding:14px">Waiting for the service to finish ingesting…</div>`; return; }
+  state.activity = []; state.actLast = 0;
+  if (await loadDocs() && state.selected) selectDoc(state.selected, { keepTab: true });
+  if (state.main === "activity") loadActivity();
+}
+refreshAll();
+setInterval(health, 15000);
+</script>
+</body>
+</html>

@@ -26,6 +26,10 @@ def path_label(path: str) -> str:
         return path
     if path == "/tickets" or path.startswith("/tickets/"):
         return "/tickets"  # ticket IDs never become label values
+    if path == "/ui/documents":
+        return path
+    if path.startswith("/admin/"):
+        return "/admin"  # document IDs never become label values
     return "other"
 
 

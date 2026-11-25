@@ -21,7 +21,7 @@ run:
 	$(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port 8000 $(ENV_FILE)
 
 dev:
-	$(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port 8000 $(ENV_FILE) --reload
+	$(PYTHON) -m uvicorn app.main:app --host 0.0.0.0 --port 8000 $(ENV_FILE) --reload --reload-dir app
 
 # Evaluation (docs/EVALUATION.md). RUN=eval/results/<dir> picks the run eval-ragas scores (default: latest chat run).
 eval-retrieval:

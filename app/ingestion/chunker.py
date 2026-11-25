@@ -163,7 +163,9 @@ def _locator(doc: ExtractedDoc, heading: Optional[str], page: Optional[int]) -> 
 
 
 def chunk_document(doc: ExtractedDoc, target_tokens: int = TARGET_TOKENS,
-                   max_tokens: int = MAX_TOKENS) -> list[Chunk]:
+                   max_tokens: int = MAX_TOKENS, sections_out: Optional[list[dict]] = None) -> list[Chunk]:
+    """Split a document into chunks. If `sections_out` is given, one dict per section is appended
+    to it (heading, path, block/table/unit/token counts, first chunk position, chunk count)."""
     chunks: list[Chunk] = []
 
     def emit(section: _Section, window: list[_Unit], prefix: str) -> None:
@@ -186,8 +188,10 @@ def chunk_document(doc: ExtractedDoc, target_tokens: int = TARGET_TOKENS,
         target = min(target_tokens, budget)
         window: list[_Unit] = []
         fresh = 0  # units in the window that are not overlap carried from the previous chunk
+        units = _units(section.blocks, budget)
+        first_chunk = len(chunks)
 
-        for unit in _units(section.blocks, budget):
+        for unit in units:
             page_break = (section.heading is None and window and unit.page is not None
                           and window[-1].page is not None and unit.page != window[-1].page)
             if window and (page_break or _size(window) + unit.tokens + 1 > target):
@@ -201,4 +205,11 @@ def chunk_document(doc: ExtractedDoc, target_tokens: int = TARGET_TOKENS,
             fresh += 1
         if fresh:
             emit(section, window, prefix)
+        if sections_out is not None:
+            sections_out.append({
+                "heading": section.heading, "path": section.path, "blocks": len(section.blocks),
+                "tables": sum(1 for b in section.blocks if b.kind == "table"), "units": len(units),
+                "tokens": sum(u.tokens for u in units), "first_chunk": first_chunk,
+                "chunk_count": len(chunks) - first_chunk,
+            })
     return chunks

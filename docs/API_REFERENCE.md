@@ -227,7 +227,27 @@ curl -s -X PATCH localhost:8000/tickets/TKT-1A2B3C4D -H 'X-Employee-Id: E1001' -
      -d '{"status": "in_progress", "note": "Taking this one."}'
 ```
 
+## Documents admin (`/ui/documents`, `/admin/*`)
+
+A page for uploading documents and inspecting how each one was converted and split, at
+`http://localhost:8000/ui/documents` (also linked from the sidebar of `/` for HR users). HR role only, same
+authentication and rate limit as `/chat`. Off by default when `APP_ENV=production`
+(`DOCUMENTS_ADMIN_ENABLED`); every route returns `404` when off.
+
+| Method and path | What it does |
+| --- | --- |
+| `GET /admin/documents` | Every document with its processing summary (status, format, blocks, sections, chunks, token range, OCR) and totals |
+| `POST /admin/documents?filename=&doc_id=&title=&doc_type=&regions=&effective_date=&access_level=[&replace=true]` | Upload. The body is the raw file (PDF, DOCX, HTML, Markdown, TXT; max 25 MB). Returns `202`; processing runs in the background |
+| `GET /admin/documents/{doc_id}` | Full trace: event log, extracted blocks, sections, chunks (with overlap text and dropped duplicates), holidays |
+| `DELETE /admin/documents/{doc_id}` | Remove from the manifest, the corpus folder and the search index |
+| `GET /admin/activity?since=N` | Recent ingestion events across all documents (`last` is the cursor for the next call) |
+
+An upload is written to a staging file and extracted and chunked first. Only if that succeeds is it moved
+into `CORPUS_DIR`, added to `manifest.json`, synced to the index and switched in to the running service
+(no restart). If it fails, nothing changes and the trace shows why. An existing `doc_id` gets `409` unless
+`replace=true`. Traces are kept in memory and rebuilt on every start.
+
 ## Not implemented
 
-There are no other endpoints: no login, no direct leave tool endpoints, no admin or re-ingest endpoint.
+There are no other endpoints: no login, no direct leave tool endpoints, and no full re-ingest endpoint (uploads re-index one document at a time).
 FastAPI's `/docs`, `/redoc` and `/openapi.json` are disabled in `app/main.py`.

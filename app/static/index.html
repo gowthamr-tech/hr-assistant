@@ -231,6 +231,10 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
         Assigned to me
       </button>
+      <a class="nav-item" href="/ui/documents" id="navDocs" hidden style="text-decoration:none">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h4"/></svg>
+        Documents &amp; chunks
+      </a>
     </nav>
     <div class="side-help">Answers come from your company's HR policies and your own records. For anything sensitive, raise a private request with HR.</div>
     <div class="profile">
@@ -400,7 +404,7 @@ function switchTo(id, initial) {
   $("avatar").textContent = p ? initials(p.name) : id.slice(0, 2);
   $("avatar").style.background = `hsl(${hue(id)} 45% 42%)`;
   const isHr = p ? p.role === "hr" : false;
-  $("navQueue").hidden = !isHr; $("navAssigned").hidden = !isHr;
+  $("navQueue").hidden = !isHr; $("navAssigned").hidden = !isHr; $("navDocs").hidden = !isHr;
   resetChat();
   refreshMineCount();
   if (!initial && $("view-tickets").classList.contains("active")) {
@@ -412,7 +416,7 @@ function switchTo(id, initial) {
 // ---------- views ----------
 function showView(name, scope) {
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("active", v.id === "view-" + name);
-  for (const b of document.querySelectorAll(".nav-item")) {
+  for (const b of document.querySelectorAll(".nav-item[data-view]")) {
     const on = b.dataset.view === name && (name !== "tickets" || b.dataset.scope === scope);
     if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
@@ -428,7 +432,7 @@ function showView(name, scope) {
     renderTicketList();
   }
 }
-for (const b of document.querySelectorAll(".nav-item")) b.onclick = () => showView(b.dataset.view, b.dataset.scope);
+for (const b of document.querySelectorAll(".nav-item[data-view]")) b.onclick = () => showView(b.dataset.view, b.dataset.scope);
 $("menuBtn").onclick = () => $("app").classList.add("nav-open");
 $("scrim").onclick = () => $("app").classList.remove("nav-open");
 

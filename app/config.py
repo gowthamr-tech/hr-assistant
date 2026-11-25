@@ -77,6 +77,7 @@ class Settings:
     rate_limit_per_minute: int = 30         # per employee; 0 disables
     cors_allow_origins: tuple = ()
     ui_enabled: bool = True
+    documents_admin_enabled: bool = True    # /ui/documents + /admin/documents (HR only); off in production
     metrics_enabled: bool = True
     retention_days: int = 90                # chat history and sessions; 0 keeps forever
     pending_ttl_minutes: int = 30           # an unconfirmed leave proposal expires after this
@@ -161,6 +162,7 @@ def load_settings() -> Settings:
         rate_limit_per_minute=_env_num("RATE_LIMIT_PER_MINUTE", "30", int),
         cors_allow_origins=_env_list("CORS_ALLOW_ORIGINS"),
         ui_enabled=_env_bool("UI_ENABLED", not production),
+        documents_admin_enabled=_env_bool("DOCUMENTS_ADMIN_ENABLED", not production),
         metrics_enabled=_env_bool("METRICS_ENABLED", True),
         retention_days=_env_num("RETENTION_DAYS", "90", int),
         pending_ttl_minutes=_env_num("PENDING_TTL_MINUTES", "30", int, minimum=1),

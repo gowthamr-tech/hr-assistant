@@ -28,6 +28,7 @@ _UI_CSP = (b"content-security-policy",
            b"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
            b"connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 _API_CSP = (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'")
+_UI_PATHS = ("/", "/ui/documents")
 
 
 def request_id_from(scope) -> str:
@@ -64,8 +65,8 @@ class RequestContextMiddleware:
                 headers = list(message.get("headers", []))
                 headers.append((b"x-request-id", request_id.encode()))
                 headers.extend(_SECURITY_HEADERS)
-                headers.append(_UI_CSP if path == "/" else _API_CSP)
-                if label in ("/chat", "/tickets"):  # personal data: never cache it
+                headers.append(_UI_CSP if path in _UI_PATHS else _API_CSP)
+                if label in ("/chat", "/tickets", "/admin"):  # personal or restricted data: never cache it
                     headers.append((b"cache-control", b"no-store"))
                 if self.hsts:
                     headers.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
