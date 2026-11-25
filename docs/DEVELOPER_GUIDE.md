@@ -52,7 +52,7 @@ All settings come from environment variables, loaded once by `config.get_setting
 | `PINECONE_INDEX`, `PINECONE_NAMESPACE` | `hr-assistant-docs`, `hr-policies` | documents index; only the namespace is ever written or deleted from |
 | `PINECONE_CLOUD`, `PINECONE_REGION` | `aws`, `us-east-1` | used only when the index has to be created |
 | `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | integrated embedding; fixed once the index exists |
-| `PINECONE_RERANK_MODEL`, `PINECONE_RERANK_MIN_SCORE` | `bge-reranker-v2-m3`, `0` | reranking (empty model disables it); minimum rerank score kept |
+| `PINECONE_RERANK_MODEL`, `PINECONE_RERANK_MIN_SCORE` | `bge-reranker-v2-m3`, `0.1` | reranking (empty model disables it); minimum rerank score kept |
 | `PINECONE_TIMEOUT_S` | `10` | Pinecone request timeout |
 | `LOG_LEVEL`, `LOG_FILE` | `INFO`, — | logging |
 

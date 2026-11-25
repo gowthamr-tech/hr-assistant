@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 [tool.ruff]
 line-length = 120
 target-version = "py311"
-extend-exclude = [".venv", "data"]
+extend-exclude = [".venv", ".venv-eval", "data", "eval/results"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "S"]

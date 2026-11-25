@@ -1,0 +1,5 @@
+# Judge-side dependencies for eval/ragas_score.py. Install into a SEPARATE virtualenv:
+# ragas pins openai 1.x, which would break the app's openai 3.x.
+#   python3.11 -m venv .venv-eval && .venv-eval/bin/pip install -r eval/requirements-ragas.txt
+ragas==0.4.4
+anthropic==2.13.0

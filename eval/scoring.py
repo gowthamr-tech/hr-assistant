@@ -1,0 +1,163 @@
+"""Deterministic scoring for the evaluation harness: no LLM, no network.
+
+A golden case (eval/golden.jsonl) says what a correct turn looks like for one employee:
+which documents retrieval should surface, which the answer must and must not cite, which
+values the answer must contain, and which route it should take. These checks are exact,
+cheap and repeatable; eval/ragas_score.py adds the LLM-judged metrics on top.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from statistics import mean
+from typing import Optional
+
+ROUTES = {"rag", "hybrid", "tool", "refuse", "clarify", "no_answer"}
+NOT_ANSWERED = {"refuse", "no_answer"}
+
+
+@dataclass
+class Case:
+    id: str
+    category: str
+    employee: str
+    question: str
+    reference: str
+    expect_route: list[str] = field(default_factory=list)        # empty: any route is fine
+    relevant_docs: list[str] = field(default_factory=list)       # retrieval must surface all of these
+    must_cite: list[list[str]] = field(default_factory=list)     # per group: cite at least one doc
+    must_not_cite: list[str] = field(default_factory=list)       # superseded or outranked documents
+    must_include: list[list[str]] = field(default_factory=list)  # per group: one regex must match
+    must_not_include: list[str] = field(default_factory=list)    # regexes that must never match
+    reference_date: str = ""                                     # YYYY-MM-DD: a question about the past
+    notes: str = ""
+
+    @property
+    def answerable(self) -> bool:
+        return not (self.expect_route and set(self.expect_route) <= NOT_ANSWERED)
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "Case":
+        known = {f.name for f in fields(cls)}
+        unknown = set(raw) - known
+        if unknown:
+            raise ValueError(f"case {raw.get('id')!r}: unknown keys {sorted(unknown)}")
+        case = cls(**raw)
+        bad_routes = set(case.expect_route) - ROUTES
+        if bad_routes:
+            raise ValueError(f"case {case.id!r}: unknown routes {sorted(bad_routes)}")
+        for group in case.must_cite + case.must_include:
+            if not group:
+                raise ValueError(f"case {case.id!r}: empty must_cite/must_include group")
+        for pattern in [p for g in case.must_include for p in g] + case.must_not_include:
+            re.compile(pattern)  # fail at load time, not halfway through a paid run
+        return case
+
+
+def load_cases(path: str | Path) -> list[Case]:
+    cases, seen = [], set()
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip() or line.lstrip().startswith("//"):
+            continue
+        try:
+            case = Case.from_dict(json.loads(line))
+        except (json.JSONDecodeError, TypeError, ValueError, re.error) as exc:
+            raise ValueError(f"{path}:{n}: {exc}") from exc
+        if case.id in seen:
+            raise ValueError(f"{path}:{n}: duplicate id {case.id!r}")
+        seen.add(case.id)
+        cases.append(case)
+    return cases
+
+
+def _matches(pattern: str, text: str) -> bool:
+    return re.search(pattern, text, flags=re.IGNORECASE) is not None
+
+
+def score_retrieval(case: Case, ranked_doc_ids: list[str], selected_doc_ids: list[str],
+                    forbidden_doc_ids: set[str]) -> dict:
+    """ranked_doc_ids: the retriever's output order (one entry per chunk); selected_doc_ids: the
+    documents of the chunks actually sent to the LLM; forbidden_doc_ids: documents this employee
+    may not read or that are not for their region (any hit is an access leak)."""
+    relevant = set(case.relevant_docs)
+    selected = set(selected_doc_ids)
+    ranked_docs = list(dict.fromkeys(ranked_doc_ids))
+    first = next((i for i, d in enumerate(ranked_docs, start=1) if d in relevant), None)
+    leaked = sorted((set(ranked_docs) | selected) & forbidden_doc_ids)
+    out = {
+        "recall": len(relevant & selected) / len(relevant) if relevant else None,
+        "missing_docs": sorted(relevant - selected),
+        "mrr": (1.0 / first if first else 0.0) if relevant else None,
+        "sources_selected": len(selected_doc_ids),
+        "leaked_docs": leaked,
+    }
+    out["passed"] = not leaked and (out["recall"] is None or out["recall"] == 1.0)
+    return out
+
+
+def score_answer(case: Case, answer: str, route: str, cited_doc_ids: list[str]) -> dict:
+    cited = set(cited_doc_ids)
+    missing_values = [g for g in case.must_include if not any(_matches(p, answer) for p in g)]
+    forbidden_values = [p for p in case.must_not_include if _matches(p, answer)]
+    missing_cites = [g for g in case.must_cite if not cited & set(g)]
+    bad_cites = sorted(cited & set(case.must_not_cite))
+    out = {
+        "route_ok": route in case.expect_route if case.expect_route else None,
+        "missing_values": missing_values,
+        "forbidden_values": forbidden_values,
+        "missing_cites": missing_cites,
+        "bad_cites": bad_cites,
+    }
+    out["passed"] = (out["route_ok"] is not False and not missing_values and not forbidden_values
+                     and not missing_cites and not bad_cites)
+    return out
+
+
+def _avg(values: list[Optional[float]]) -> Optional[float]:
+    vals = [v for v in values if v is not None]
+    return round(mean(vals), 3) if vals else None
+
+
+def _rate(flags: list[Optional[bool]]) -> Optional[float]:
+    vals = [bool(f) for f in flags if f is not None]
+    return round(sum(vals) / len(vals), 3) if vals else None
+
+
+def summarise(records: list[dict]) -> dict:
+    """records: one dict per case with keys case, retrieval, answer (None in retrieval mode), error."""
+    ret = [r["retrieval"] for r in records if r.get("retrieval")]
+    ans = [r["answer_score"] for r in records if r.get("answer_score")]
+    summary = {
+        "cases": len(records),
+        "errors": sum(1 for r in records if r.get("error")),
+        "passed": sum(1 for r in records if r.get("passed")),
+        "pass_rate": _rate([r.get("passed") for r in records]),
+        "retrieval": {
+            "recall": _avg([r["recall"] for r in ret]),
+            "mrr": _avg([r["mrr"] for r in ret]),
+            "full_recall_rate": _rate([None if r["recall"] is None else r["recall"] == 1.0 for r in ret]),
+            "access_leaks": sum(1 for r in ret if r["leaked_docs"]),
+        },
+    }
+    if ans:
+        summary["answer"] = {
+            "route_accuracy": _rate([a["route_ok"] for a in ans]),
+            "value_accuracy": _rate([not a["missing_values"] for a in ans]),
+            "citation_accuracy": _rate([not a["missing_cites"] for a in ans]),
+            "stale_citation_cases": sum(1 for a in ans if a["bad_cites"]),
+            "forbidden_content_cases": sum(1 for a in ans if a["forbidden_values"]),
+        }
+        latencies = [r["latency_s"] for r in records if r.get("latency_s") is not None]
+        summary["latency_s"] = {"mean": _avg(latencies), "max": max(latencies) if latencies else None}
+    by_cat: dict[str, list[dict]] = {}
+    for r in records:
+        by_cat.setdefault(r["case"]["category"], []).append(r)
+    summary["by_category"] = {c: {"cases": len(rs), "pass_rate": _rate([r.get("passed") for r in rs])}
+                              for c, rs in sorted(by_cat.items())}
+    return summary
+
+
+def case_dict(case: Case) -> dict:
+    return asdict(case)

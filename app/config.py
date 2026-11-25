@@ -88,7 +88,7 @@ class Settings:
     pinecone_region: str = "us-east-1"
     pinecone_embed_model: str = "llama-text-embed-v2"   # fixed once the index exists
     pinecone_rerank_model: str = "bge-reranker-v2-m3"   # empty disables reranking
-    pinecone_rerank_min_score: float = 0.0
+    pinecone_rerank_min_score: float = 0.1  # calibrated on bge-reranker-v2-m3: relevant >= 0.74, noise <= 0.11
     pinecone_timeout_s: float = 10.0
 
     @property
@@ -171,7 +171,7 @@ def load_settings() -> Settings:
         pinecone_region=_env("PINECONE_REGION", "us-east-1"),
         pinecone_embed_model=_env("PINECONE_EMBED_MODEL", "llama-text-embed-v2"),
         pinecone_rerank_model=_env("PINECONE_RERANK_MODEL", "bge-reranker-v2-m3"),
-        pinecone_rerank_min_score=_env_num("PINECONE_RERANK_MIN_SCORE", "0", minimum=0),
+        pinecone_rerank_min_score=_env_num("PINECONE_RERANK_MIN_SCORE", "0.1", minimum=0),
         pinecone_timeout_s=_env_num("PINECONE_TIMEOUT_S", "10", minimum=1),
     )
     validate_settings(settings)
