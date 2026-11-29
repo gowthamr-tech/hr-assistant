@@ -2,10 +2,16 @@
 
     hf auth login                                   # once; a token with "write" access
     export GOOGLE_API_KEY=...                       # free key from https://aistudio.google.com/apikey
+    export PINECONE_API_KEY=...                     # retrieval (free Starter plan is enough)
     .venv/bin/python -m scripts.deploy_hf           # -> https://<user>-hr-assistant.hf.space
 
-Options: --space NAME (default hr-assistant), --private, --model gemini-2.5-flash, --dry-run
-(assemble the build context in a temp folder and print its path, without uploading).
+Options: --space NAME (default hr-assistant), --private, --model gemini-2.5-flash,
+--namespace NAME (Pinecone namespace, default hr-policies-demo), --dry-run (assemble the build
+context in a temp folder and print its path, without uploading).
+
+Both keys are stored as Space secrets. The Space uses its own Pinecone namespace, because the app
+syncs and prunes its namespace at start-up, and has the documents upload page turned off, because
+anyone can act as any employee (HR included) in this demo.
 
 The Space builds deploy/huggingface/Dockerfile with ./app and a copy of ./data. The copy of
 veltrix.db has local chat history, sessions, pending proposals and tickets removed, so the demo
@@ -59,6 +65,8 @@ def main() -> None:
     parser.add_argument("--space", default="hr-assistant", help="Space name (default: hr-assistant)")
     parser.add_argument("--private", action="store_true", help="create the Space as private (only you can open it)")
     parser.add_argument("--model", default="", help="LLM_MODEL override, e.g. gemini-2.5-flash")
+    parser.add_argument("--namespace", default="hr-policies-demo",
+                        help="Pinecone namespace for the Space (default: hr-policies-demo; never your dev one)")
     parser.add_argument("--dry-run", action="store_true", help="assemble the build context only")
     args = parser.parse_args()
 
@@ -73,6 +81,9 @@ def main() -> None:
     api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
     if not api_key:
         sys.exit("Set GOOGLE_API_KEY (free key: https://aistudio.google.com/apikey)")
+    pinecone_key = os.environ.get("PINECONE_API_KEY")
+    if not pinecone_key:
+        sys.exit("Set PINECONE_API_KEY: without it the Space has no retrieval and cannot answer policy questions")
 
     api = HfApi()
     user = api.whoami()["name"]
@@ -80,8 +91,15 @@ def main() -> None:
     api.create_repo(repo_id, repo_type="space", space_sdk="docker", private=args.private, exist_ok=True)
 
     api.add_space_secret(repo_id, "GOOGLE_API_KEY", api_key)
+    api.add_space_secret(repo_id, "PINECONE_API_KEY", pinecone_key)
     variables = {"LLM_PROVIDER": "gemini", "APP_ENV": "development", "AUTH_MODE": "header",
-                 "UI_ENABLED": "true", "RATE_LIMIT_PER_MINUTE": "10"}
+                 "UI_ENABLED": "true", "RATE_LIMIT_PER_MINUTE": "10",
+                 # The app syncs (and prunes) its namespace at start-up: keep the demo out of local dev's.
+                 "PINECONE_NAMESPACE": args.namespace,
+                 # Anyone can act as any employee here (AUTH_MODE=header), HR included: no uploads or deletes.
+                 "DOCUMENTS_ADMIN_ENABLED": "false",
+                 # gemini-2.5-flash (the code default's second fallback) is closed to new API keys.
+                 "GEMINI_FALLBACK_MODELS": "gemini-3.5-flash,gemini-3.1-flash-lite"}
     if args.model:
         variables["LLM_MODEL"] = args.model
     for key, value in variables.items():

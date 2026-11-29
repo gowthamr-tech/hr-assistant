@@ -1,0 +1,37 @@
+# Render Blueprint for the HR Assistant demo (free web service).
+# In Render: New > Blueprint > pick this repo; it asks for the two secret keys marked sync: false.
+services:
+  - type: web
+    name: hr-assistant
+    runtime: docker
+    plan: free
+    # Next to Pinecone (aws us-east-1): each question makes several Pinecone calls, the browser makes one.
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GOOGLE_API_KEY          # free key from https://aistudio.google.com/apikey
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      # gemini-2.5-flash (the code default's second fallback) is closed to new API keys.
+      - key: GEMINI_FALLBACK_MODELS
+        value: gemini-3.5-flash,gemini-3.1-flash-lite
+      # The app syncs (and prunes) its namespace at start-up: keep the demo out of local dev's.
+      - key: PINECONE_NAMESPACE
+        value: hr-policies-demo
+      # Demo identity: anyone picks any sample employee in the UI (all data is fictional).
+      - key: APP_ENV
+        value: development
+      - key: AUTH_MODE
+        value: header
+      - key: UI_ENABLED
+        value: "true"
+      # Anyone can act as any employee (HR included): no document uploads or deletes.
+      - key: DOCUMENTS_ADMIN_ENABLED
+        value: "false"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "10"

@@ -14,7 +14,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     TIKTOKEN_CACHE_DIR=/opt/cache/tiktoken \
-    EMBEDDING_CACHE_DIR=/opt/cache/fastembed \
     HF_HUB_OFFLINE=1 \
     HOME=/tmp \
     LOG_FORMAT=json
@@ -27,10 +26,9 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
-RUN mkdir -p "$TIKTOKEN_CACHE_DIR" "$EMBEDDING_CACHE_DIR" \
+# Embedding and reranking run in Pinecone; only the tokenizer is cached locally.
+RUN mkdir -p "$TIKTOKEN_CACHE_DIR" \
     && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
-    && HF_HUB_OFFLINE=0 python -c "import os; from fastembed import TextEmbedding; \
-TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir=os.environ['EMBEDDING_CACHE_DIR'])" \
     && chmod -R a+rX /opt/cache
 
 COPY --chown=1000:1000 app ./app
