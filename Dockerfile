@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # Stages:
-#   base    - OS packages, runtime Python dependencies, baked tokenizer
+#   base    - OS packages, runtime Python dependencies, baked tokenizers
 #   test    - base + dev dependencies + tests:   docker build --target test -t hr-assistant-test .
 #   runtime - base + application code only (default target, what you deploy)
 
@@ -13,7 +13,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    TIKTOKEN_CACHE_DIR=/opt/cache/tiktoken
+    TIKTOKEN_CACHE_DIR=/opt/cache/tiktoken \
+    HF_HOME=/opt/cache/huggingface
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng util-linux \
@@ -28,11 +29,16 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
-# Bake the tokenizer into the image. Embedding, keyword search and reranking run in Pinecone,
-# so start-up needs network access only to the LLM API and Pinecone.
-RUN mkdir -p "$TIKTOKEN_CACHE_DIR" \
-    && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
+# Bake the tokenizers into the image (see app/llm/tokens.py). Embedding, keyword search and
+# reranking run in Pinecone, so start-up needs network access only to the LLM API and Pinecone.
+# HF_TOKENIZERS: the chunk tokenizer (CHUNK_TOKENIZER) plus, for a self-hosted LLM, its tokenizer
+# (LLM_TOKENIZER), e.g. --build-arg HF_TOKENIZERS="BAAI/bge-reranker-v2-m3 Qwen/Qwen3-8B-AWQ".
+ARG HF_TOKENIZERS="BAAI/bge-reranker-v2-m3"
+RUN mkdir -p "$TIKTOKEN_CACHE_DIR" "$HF_HOME" \
+    && python -c "import sys, tiktoken; from tokenizers import Tokenizer; tiktoken.get_encoding('o200k_base'); [Tokenizer.from_pretrained(r) for r in sys.argv[1:]]" $HF_TOKENIZERS \
     && chmod -R a+rX /opt/cache
+# Tokenizers are baked: never reach the Hub at runtime.
+ENV HF_HUB_OFFLINE=1
 
 
 FROM base AS test

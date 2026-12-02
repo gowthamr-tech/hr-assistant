@@ -18,7 +18,7 @@ docker compose up --build       # service on :8000; /health turns 200 when inges
 `./data` (with `corpus/`, `manifest.json` and `veltrix.db`) is mounted into the container at `/app/data`.
 Extraction and chunking run from scratch at every start, so a replaced `./data` folder is always picked up;
 the chunks are then synced to a Pinecone index, re-embedding only new or changed ones. The image bakes in
-Tesseract and the tiktoken encoding; there is no local embedding model, because embedding, keyword search and
+Tesseract and the tokenizers (`app/llm/tokens.py`); there is no local embedding model, because embedding, keyword search and
 reranking run in Pinecone. Start-up and policy questions therefore need network access to the LLM API and
 Pinecone. Without `PINECONE_API_KEY` the service still starts in development, but policy retrieval is
 disabled (with a warning) and policy questions get `no_answer`; production refuses to start without it.

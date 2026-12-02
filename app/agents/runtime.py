@@ -31,7 +31,7 @@ from typing import Any, Callable, Optional
 from app.llm import prompts
 from app.llm.client import LLMClient, LLMError
 from app.llm.messages import AssistantMessage, Message, ToolCall, ToolResultMessage, ToolSpec, UserMessage
-from app.llm.tokens import count_tokens
+from app.llm.tokens import count_prompt_tokens
 from app.orchestration import guards
 from app.tools.leave_tools import ToolContext, ToolResult
 
@@ -175,7 +175,8 @@ class Conversation:
         return self.mode == "owner"
 
     def corpus_tokens(self) -> int:
-        return sum(count_tokens(m.content) for m in self.messages if isinstance(m, ToolResultMessage) and m.corpus)
+        return sum(count_prompt_tokens(m.content) for m in self.messages
+                   if isinstance(m, ToolResultMessage) and m.corpus)
 
     def corpus_room(self) -> int:
         return self.turn.max_corpus_tokens - self.corpus_tokens()
@@ -327,7 +328,7 @@ def _consult(conv: Conversation, args: dict) -> ToolOutcome:
     turn.post(target, me, "reply", answer)
     corpus = sub.corpus_tokens() > 0  # a reply built from documents is corpus-derived
     content = {"agent": target, "reply": answer}
-    if corpus and count_tokens(json.dumps(content)) > conv.corpus_room():
+    if corpus and count_prompt_tokens(json.dumps(content)) > conv.corpus_room():
         content = {"agent": target, "error": "reply_too_long",
                    "message": "The reply exceeds the document budget for this conversation."}
     return ToolOutcome(content, corpus=corpus)

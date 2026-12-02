@@ -36,6 +36,7 @@ from app.config import get_settings  # noqa: E402
 from app.db import repositories as repo  # noqa: E402
 from app.db.database import connection  # noqa: E402
 from app.ingestion.pipeline import run_ingestion  # noqa: E402
+from app.llm import tokens  # noqa: E402
 from app.logging_setup import setup_logging  # noqa: E402
 from app.main import initialise, pinecone_factory  # noqa: E402
 from app.orchestration import responses as R  # noqa: E402
@@ -261,6 +262,7 @@ def main() -> int:
     copy_db(base.db_path, db_copy)
     settings = dataclasses.replace(base, db_path=str(db_copy), app_today=as_of)
 
+    tokens.configure(settings.chunk_tokenizer, settings.llm_tokenizer)  # before ingestion chunks anything
     factory = pinecone_factory(settings)
     if args.no_sync:
         inner = factory

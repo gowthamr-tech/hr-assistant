@@ -15,7 +15,7 @@ from app.agents import people
 from app.agents.runtime import AgentDef, AgentTool, Conversation, ToolOutcome
 from app.llm import prompts
 from app.llm.messages import ToolSpec
-from app.llm.tokens import count_tokens
+from app.llm.tokens import count_prompt_tokens
 from app.orchestration.rag import RagEngine
 from app.security.pii import NAMES
 from app.tools import leave_tools as tools
@@ -52,7 +52,7 @@ def make_search(rag: RagEngine):
         room = conv.corpus_room()
         kept, unanswered = [], found.unanswered[:300]
         for fact in found.facts:  # keep facts in order while they fit the corpus budget
-            if count_tokens(_render(kept + [fact], unanswered)) > room:
+            if count_prompt_tokens(_render(kept + [fact], unanswered)) > room:
                 break
             kept.append(fact)
         if not found.facts:
@@ -60,7 +60,7 @@ def make_search(rag: RagEngine):
         if not kept:
             return ToolOutcome({"error": "budget", "message": "No room for more document text. Answer with what "
                                                                 "you have."})
-        if count_tokens(_render(kept, unanswered)) > room:
+        if count_prompt_tokens(_render(kept, unanswered)) > room:
             unanswered = ""
         turn.register_facts(kept)
         return ToolOutcome(_render(kept, unanswered), corpus=True)

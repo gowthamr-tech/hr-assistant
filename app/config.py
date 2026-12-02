@@ -7,7 +7,10 @@ from datetime import date
 from functools import lru_cache
 from typing import Optional
 
-MAX_CORPUS_TOKENS = 3000
+from app.llm.tokens import default_prompt_spec
+
+MAX_CORPUS_TOKENS = 3000                              # per LLM call, in the LLM's own tokens
+CHUNK_TOKENIZER = "hf:BAAI/bge-reranker-v2-m3"        # the reranker has the tightest input limit
 
 
 def _env(name: str, default: str = "") -> str:
@@ -61,6 +64,9 @@ class Settings:
     log_file: str
     request_deadline_s: float
     max_corpus_tokens: int = MAX_CORPUS_TOKENS
+    # ---- tokenizers (see app/llm/tokens.py): "hf:<repo>" or "tiktoken:<encoding>"
+    chunk_tokenizer: str = CHUNK_TOKENIZER  # sizes chunks; fixed per index (changing it re-chunks)
+    llm_tokenizer: str = "tiktoken:o200k_base"  # counts the corpus budget of every LLM call
     api_keys: dict = field(default_factory=dict)
     ollama_base_url: str = "http://localhost:11434/v1"
     log_format: str = "auto"
@@ -144,6 +150,9 @@ def load_settings() -> Settings:
         log_file=_env("LOG_FILE", ""),
         log_format=_env("LOG_FORMAT", "auto"),
         request_deadline_s=_env_num("REQUEST_DEADLINE_S", "27", minimum=1),
+        max_corpus_tokens=_env_num("MAX_CORPUS_TOKENS", str(MAX_CORPUS_TOKENS), int, minimum=500),
+        chunk_tokenizer=_env("CHUNK_TOKENIZER", CHUNK_TOKENIZER),
+        llm_tokenizer=_env("LLM_TOKENIZER", default_prompt_spec(provider, model)),
         api_keys={
             "anthropic": _env("ANTHROPIC_API_KEY"),
             "openai": _env("OPENAI_API_KEY"),
@@ -199,8 +208,16 @@ def validate_settings(settings: Settings) -> None:
             raise ValueError("AUTH_MODE=jwt with RS*/ES* needs AUTH_JWT_PUBLIC_KEY")
     if settings.pinecone_api_key and not settings.pinecone_namespace:
         raise ValueError("PINECONE_NAMESPACE must not be empty")
+    for name, spec in (("CHUNK_TOKENIZER", settings.chunk_tokenizer), ("LLM_TOKENIZER", settings.llm_tokenizer)):
+        kind, _, target = spec.partition(":")
+        if kind not in ("hf", "tiktoken") or not target:
+            raise ValueError(f"{name} must be 'hf:<repo>' or 'tiktoken:<encoding>', got {spec!r}")
     if not settings.is_production:
         return
+    if settings.llm_provider == "ollama" and not _env("LLM_TOKENIZER"):
+        # A self-hosted model is served under an alias, so its tokenizer cannot be inferred.
+        raise ValueError("APP_ENV=production with LLM_PROVIDER=ollama needs LLM_TOKENIZER "
+                         "(e.g. hf:Qwen/Qwen3-8B-AWQ) so the corpus budget is counted in the model's tokens")
     if settings.auth_mode == "header":
         raise ValueError("APP_ENV=production refuses AUTH_MODE=header: X-Employee-Id alone can be forged. "
                          "Use AUTH_MODE=jwt or AUTH_MODE=gateway")

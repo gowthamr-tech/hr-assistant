@@ -23,6 +23,7 @@ from app.config import Settings, get_settings
 from app.db import repositories as repo
 from app.db.database import connection, verify_and_migrate
 from app.ingestion.pipeline import run_ingestion
+from app.llm import tokens
 from app.llm.client import LLMClient, build_llm_client
 from app.logging_setup import setup_logging
 from app.orchestration.orchestrator import Orchestrator
@@ -52,6 +53,8 @@ def initialise(settings: Settings, llm: Optional[LLMClient] = None, ocr=None, kb
     STATE.ready = False
     STATE.settings = settings
     try:
+        # Before ingestion: chunk sizes are measured with the chunk tokenizer.
+        tokens.configure(settings.chunk_tokenizer, settings.llm_tokenizer)
         verify_and_migrate(settings.db_path)
         with connection(settings.db_path) as conn:
             employees = repo.list_all_employees(conn)

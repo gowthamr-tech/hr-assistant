@@ -38,7 +38,8 @@ reciprocal rank fusion. A relative cut-off removes chunks that only share words 
 reranker (`bge-reranker-v2-m3`) orders the top 30 against the user's question. Selection is diversity
 first: the best chunk of each matching document, then further chunks. That matters because precedence
 only works if the competing documents (v1, v2, FAQ, addendum) are all in front of the extractor. Sources
-are added greedily while the exact cl100k count of the rendered sources stays ≤ 3,000.
+are added greedily while the rendered sources, counted with the LLM's own tokenizer (`LLM_TOKENIZER`),
+stay within `MAX_CORPUS_TOKENS` (3,000 by default).
 
 ## 3. Section 5 rules
 

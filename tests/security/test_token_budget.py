@@ -1,4 +1,4 @@
-"""Section 4.3: never more than 3,000 cl100k_base tokens of corpus text per LLM call."""
+"""Never more than MAX_CORPUS_TOKENS (3,000) tokens of corpus text per LLM call, in the LLM's tokens."""
 from datetime import date
 
 import pytest
@@ -6,7 +6,7 @@ import pytest
 from app.ingestion.models import Chunk, DocMeta
 from app.ingestion.pipeline import IngestionReport, KnowledgeBase
 from app.llm.client import CorpusBudgetExceeded, corpus_token_count
-from app.llm.tokens import count_tokens
+from app.llm.tokens import count_chunk_tokens, count_prompt_tokens
 from app.orchestration.rag import RagEngine
 from app.retrieval.retriever import Retriever, index_docs
 from tests.conftest import employee
@@ -36,8 +36,23 @@ def test_agent_call_refused_when_corpus_tool_results_exceed_budget():
     client.chat(purpose="t", system="You are the triage agent", messages=messages, tools=[])
 
 
-def test_client_counts_with_cl100k():
-    assert count_tokens("hello world") == 2
+def test_budget_is_counted_with_the_prompt_tokenizer(monkeypatch):
+    """The client must count with the LLM's tokenizer, not the chunk one."""
+    from app.llm import tokens
+
+    class Doubling:
+        spec = "test:double"
+
+        def count(self, text):
+            return 2 * tokens.load_counter(tokens.DEFAULT_SPEC).count(text)
+
+    monkeypatch.setattr(tokens, "_prompt", Doubling())
+    blocks = ["leave " * 1600]  # ~1,600 real tokens: within 3,000, but 3,200 as this LLM counts them
+    assert count_prompt_tokens(blocks[0]) > 3000 >= count_chunk_tokens(blocks[0])
+    client, provider = make_client(ScriptedAgents({}))
+    with pytest.raises(CorpusBudgetExceeded):
+        client.complete_json(purpose="t", system="s", user="u", schema={}, corpus_blocks=blocks)
+    assert provider.calls == []
 
 
 def test_selection_stays_within_budget_on_large_corpus(conn):
@@ -47,7 +62,7 @@ def test_selection_stays_within_budget_on_large_corpus(conn):
         meta = DocMeta(f"D{i}", f"d{i}.md", f"Doc {i}", "policy", ("GLOBAL",), date(2025, 1, 1), "all")
         docs[meta.doc_id] = meta
         text = "## Sick leave\n" + ("Employees receive 12 days of paid sick leave each year. " * 12)
-        chunks.append(Chunk(f"D{i}#0", meta.doc_id, "Sick leave", "Sick leave", text, None, count_tokens(text)))
+        chunks.append(Chunk(f"D{i}#0", meta.doc_id, "Sick leave", "Sick leave", text, None, count_chunk_tokens(text)))
     titles = {d: m.title for d, m in docs.items()}
     backend = FakeSearchBackend()
     backend.sync(index_docs(chunks, titles))

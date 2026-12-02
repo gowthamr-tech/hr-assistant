@@ -14,7 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     TIKTOKEN_CACHE_DIR=/opt/cache/tiktoken \
-    HF_HUB_OFFLINE=1 \
+    HF_HOME=/opt/cache/huggingface \
     HOME=/tmp \
     LOG_FORMAT=json
 
@@ -26,10 +26,12 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
-# Embedding and reranking run in Pinecone; only the tokenizer is cached locally.
-RUN mkdir -p "$TIKTOKEN_CACHE_DIR" \
-    && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" \
+# Embedding and reranking run in Pinecone; only the tokenizers are cached locally (app/llm/tokens.py):
+# bge-reranker-v2-m3 sizes chunks, o200k_base counts the LLM budget (Gemini has no local tokenizer).
+RUN mkdir -p "$TIKTOKEN_CACHE_DIR" "$HF_HOME" \
+    && python -c "import tiktoken; from tokenizers import Tokenizer; tiktoken.get_encoding('o200k_base'); Tokenizer.from_pretrained('BAAI/bge-reranker-v2-m3')" \
     && chmod -R a+rX /opt/cache
+ENV HF_HUB_OFFLINE=1
 
 COPY --chown=1000:1000 app ./app
 COPY --chown=1000:1000 data ./data

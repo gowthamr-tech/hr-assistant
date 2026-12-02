@@ -25,6 +25,8 @@ def make_settings(root: Path, db_path: Path, **overrides) -> Settings:
         llm_timeout_s=10, llm_max_retries=0, anthropic_effort="low", anthropic_refusal_fallback=False,
         log_level="INFO", log_file="", request_deadline_s=25,
         rate_limit_per_minute=0,
+        # hermetic: no tokenizer download, and the same tokenizer the unconfigured `kb` fixture chunked with
+        chunk_tokenizer="tiktoken:o200k_base", llm_tokenizer="tiktoken:o200k_base",
     )
     return replace(base, **overrides)
 

@@ -19,11 +19,14 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.ingestion.models import Block, Chunk, ExtractedDoc
-from app.llm.tokens import count_tokens
+from app.llm.tokens import count_chunk_tokens
 
-TARGET_TOKENS = 320
-MAX_TOKENS = 400
-OVERLAP_TOKENS = 60
+# Counted with the chunk tokenizer (app/llm/tokens.py; default: the bge-reranker-v2-m3 tokenizer, which
+# reads ~1.2x the tokens cl100k_base does on this corpus). The reranker scores query + indexed text
+# (title | heading path + chunk) and accepts 1,024 tokens per pair, so MAX_TOKENS leaves ample room.
+TARGET_TOKENS = 384
+MAX_TOKENS = 480
+OVERLAP_TOKENS = 72
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])")
 
@@ -41,11 +44,11 @@ def render_table(rows: list[list[str]]) -> str:
 def split_table(rows: list[list[str]], budget: int) -> list[str]:
     """Markdown pieces of at most `budget` tokens, each repeating the header row."""
     whole = render_table(rows)
-    if count_tokens(whole) <= budget or len(rows) <= 2:
+    if count_chunk_tokens(whole) <= budget or len(rows) <= 2:
         return [whole]
     header, pieces, current = rows[0], [], []
     for row in rows[1:]:
-        if current and count_tokens(render_table([header] + current + [row])) > budget:
+        if current and count_chunk_tokens(render_table([header] + current + [row])) > budget:
             pieces.append(render_table([header] + current))
             current = []
         current.append(row)
@@ -101,7 +104,7 @@ def _hard_split(text: str, budget: int) -> list[str]:
     pieces, current = [], ""
     for word in text.split():
         candidate = f"{current} {word}".strip()
-        if current and count_tokens(candidate) > budget:
+        if current and count_chunk_tokens(candidate) > budget:
             pieces.append(current)
             current = word
         else:
@@ -118,7 +121,7 @@ def _units(blocks: list[Block], budget: int) -> list[_Unit]:
         if b.kind == "table":
             for piece in split_table(b.rows, budget):
                 line_no += 1
-                units.append(_Unit(piece, count_tokens(piece), b.page, line_no, table=True))
+                units.append(_Unit(piece, count_chunk_tokens(piece), b.page, line_no, table=True))
             continue
         for line in (b.text or "").splitlines():
             line = line.strip()
@@ -126,8 +129,8 @@ def _units(blocks: list[Block], budget: int) -> list[_Unit]:
                 continue
             line_no += 1
             for sentence in _SENTENCE_END.split(line):
-                for piece in ([sentence] if count_tokens(sentence) <= budget else _hard_split(sentence, budget)):
-                    units.append(_Unit(piece, count_tokens(piece), b.page, line_no))
+                for piece in ([sentence] if count_chunk_tokens(sentence) <= budget else _hard_split(sentence, budget)):
+                    units.append(_Unit(piece, count_chunk_tokens(piece), b.page, line_no))
     return units
 
 
@@ -178,13 +181,13 @@ def chunk_document(doc: ExtractedDoc, target_tokens: int = TARGET_TOKENS,
             locator=_locator(doc, section.heading, page),
             text=text,
             page=page,
-            token_count=count_tokens(text),
+            token_count=count_chunk_tokens(text),
             section_path=section.path,
         ))
 
     for section in _sections(doc):
         prefix = f"## {section.heading}\n" if section.heading else ""
-        budget = max_tokens - count_tokens(prefix) - 2
+        budget = max_tokens - count_chunk_tokens(prefix) - 2
         target = min(target_tokens, budget)
         window: list[_Unit] = []
         fresh = 0  # units in the window that are not overlap carried from the previous chunk

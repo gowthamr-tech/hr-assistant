@@ -25,7 +25,7 @@ from app.ingestion.chunker import MAX_TOKENS, OVERLAP_TOKENS, TARGET_TOKENS, chu
 from app.ingestion.holidays import extract_holidays
 from app.ingestion.models import Chunk, DocMeta, ExtractedDoc
 from app.ingestion.trace import DocTrace, EventLog, SectionInfo, capture_logs, chunk_overlaps
-from app.llm.tokens import count_tokens
+from app.llm.tokens import count_chunk_tokens
 from app.retrieval.retriever import Retriever, SearchBackend, index_docs
 
 log = logging.getLogger(__name__)
@@ -212,7 +212,7 @@ def process_document(meta: DocMeta, corpus: Path, ocr: Optional[extractors.OcrFn
                                f"unit(s) \u2192 {sec.chunk_count} chunk(s)", level="debug", section=sec.index)
             for c in all_chunks[sec.first_chunk:sec.first_chunk + sec.chunk_count]:
                 ov = overlaps.get(c.chunk_id, "")
-                extra = f", repeats {count_tokens(ov)} tokens of the previous chunk" if ov else ""
+                extra = f", repeats {count_chunk_tokens(ov)} tokens of the previous chunk" if ov else ""
                 trace.log("chunk", f"{c.chunk_id}: {c.token_count} tokens, cited as \u201c{c.locator}\u201d{extra}",
                           level="debug", chunk_id=c.chunk_id)
         tokens = [c.token_count for c in all_chunks]

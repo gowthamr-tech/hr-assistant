@@ -1,9 +1,10 @@
 """LLM access with the corpus-token budget enforced on every call.
 
 Corpus-derived text (retrieved chunks, facts extracted from them) can only
-enter a prompt through `corpus_blocks`. The client counts those tokens with
-cl100k_base immediately before sending, refuses to send if the count exceeds
-the budget, and logs the count for every call.
+enter a prompt through `corpus_blocks`. The client counts those tokens with the
+LLM's own tokenizer (LLM_TOKENIZER, see app/llm/tokens.py) immediately before
+sending, refuses to send if the count exceeds MAX_CORPUS_TOKENS, and logs the
+count for every call.
 
 Two kinds of call:
 - ``complete_json``: one prompt in, one schema-valid JSON object out (the claim extractor).
@@ -23,7 +24,7 @@ from typing import Optional, Protocol, Sequence
 from app.config import Settings
 from app.llm.messages import (AssistantMessage, Message, ToolCall, ToolResultMessage, ToolSpec, UserMessage,
                               new_call_id)
-from app.llm.tokens import count_tokens
+from app.llm.tokens import count_prompt_tokens
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ def render_corpus(corpus_blocks: list[str]) -> str:
 
 
 def corpus_token_count(corpus_blocks: list[str]) -> int:
-    return count_tokens(render_corpus(corpus_blocks))
+    return count_prompt_tokens(render_corpus(corpus_blocks))
 
 
 class LLMClient:
@@ -75,7 +76,7 @@ class LLMClient:
                       max_tokens: int = 2000, deadline: Optional[float] = None,
                       request_id: str = "") -> dict:
         corpus_text = render_corpus(corpus_blocks or [])
-        corpus_tokens = count_tokens(corpus_text)
+        corpus_tokens = count_prompt_tokens(corpus_text)
         model = self.router_model if router else self.model
         if corpus_tokens > self.max_corpus_tokens:
             log.error("llm call blocked: corpus budget exceeded", extra={
@@ -121,7 +122,7 @@ class LLMClient:
              tool_choice: str = "auto", router: bool = False, max_tokens: int = 4000,
              deadline: Optional[float] = None, request_id: str = "") -> AssistantMessage:
         """One agent step with native tool calling. Returns the model's text and/or tool calls."""
-        corpus_tokens = sum(count_tokens(m.content) for m in messages
+        corpus_tokens = sum(count_prompt_tokens(m.content) for m in messages
                             if isinstance(m, ToolResultMessage) and m.corpus)
         model = self.router_model if router else self.model
         if corpus_tokens > self.max_corpus_tokens:
