@@ -114,3 +114,20 @@ def test_summary_percentiles_tokens_and_unreviewed():
     assert s["tokens_sent"]["p95"] == 1900
     assert s["retrieval"]["evidence_recall"] == 0.5 and s["retrieval"]["evidence_cases"] == 20
     assert s["unreviewed_cases"] == 1
+
+
+def test_context_precision_counts_chunks_not_documents():
+    c = case(relevant_docs=["A"])
+    out = score_retrieval(c, ["A", "B"], ["A", "A", "B", "C"], set())
+    assert out["context_precision"] == 0.5           # 2 of 4 chunks sent are from a relevant doc
+    assert out["recall"] == 1.0                      # recall alone cannot see the noise
+    assert score_retrieval(c, [], [], set())["context_precision"] is None           # nothing sent
+    assert score_retrieval(case(), ["X"], ["X"], set())["context_precision"] is None  # nothing relevant
+
+
+def test_noise_tokens_only_counts_cases_without_relevant_docs():
+    def rec(relevant, sent):
+        return {"case": {"category": "c", "relevant_docs": relevant}, "passed": True, "error": None,
+                "tokens_sent": sent, "retrieval": {"recall": None, "mrr": None, "leaked_docs": []}}
+    s = summarise([rec([], 0), rec([], 1200), rec(["A"], 900)])
+    assert s["noise_tokens"] == {"cases": 2, "mean": 600, "max": 1200, "cases_with_noise": 1}

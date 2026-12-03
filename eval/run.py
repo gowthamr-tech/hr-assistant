@@ -235,9 +235,14 @@ def write_report(out_dir: Path, mode: str, summary: dict, records: list[dict], m
              f"| Evidence recall (proving passage sent to the LLM; {ret['evidence_cases']} cases) | "
              f"{_pct(ret['evidence_recall'])} |",
              f"| Evidence MRR (first proving passage) | {ret['evidence_mrr'] if ret['evidence_mrr'] is not None else 'n/a'} |",
+             f"| Context precision (chunks sent that come from a relevant doc) | {_pct(ret['context_precision'])} |",
              f"| Access leaks (must be 0) | {ret['access_leaks']} |"]
     if "tokens_sent" in s:
         lines.append(f"| Corpus tokens sent mean / p95 | {s['tokens_sent']['mean']} / {s['tokens_sent']['p95']} |")
+    if "noise_tokens" in s:
+        n = s["noise_tokens"]
+        lines.append(f"| Noise: tokens sent when no document is relevant, mean / max (should be 0) | "
+                     f"{n['mean']} / {n['max']} ({n['cases_with_noise']} of {n['cases']} cases) |")
     if "latency_s" in s:
         lat = s["latency_s"]
         lines.append(f"| Latency p50 / p95 / max | {lat['p50']}s / {lat['p95']}s / {lat['max']}s |")
@@ -406,7 +411,8 @@ def main() -> int:
     ret = summary["retrieval"]
     print(f"\n{summary['passed']}/{summary['cases']} passed · leaks {ret['access_leaks']} · "
           f"recall {_pct(ret['recall'])} · evidence {_pct(ret['evidence_recall'])} · "
-          f"report {out_dir / 'report.md'}")
+          f"precision {_pct(ret['context_precision'])} · "
+          f"noise {summary.get('noise_tokens', {}).get('mean', 'n/a')} tok · report {out_dir / 'report.md'}")
     if args.drop_namespace:
         dropped = factory().sync([])  # an empty sync deletes everything in the experiment namespace
         print(f"emptied namespace {settings.pinecone_namespace}: {dropped.get('deleted', 0)} record(s) deleted")

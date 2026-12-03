@@ -120,6 +120,10 @@ def score_retrieval(case: Case, ranked_doc_ids: list[str], selected_doc_ids: lis
         "recall_at": {str(k): recall_at_k(ranked_docs, relevant, k) for k in K_VALUES} if relevant else None,
         "ndcg_10": ndcg_at_k(ranked_docs, relevant) if relevant else None,
         "sources_selected": len(selected_doc_ids),
+        # share of the chunks sent that come from a relevant document; None when there is nothing
+        # to judge (no relevant docs, or nothing sent: recall already counts that as a miss)
+        "context_precision": (sum(1 for d in selected_doc_ids if d in relevant) / len(selected_doc_ids)
+                              if relevant and selected_doc_ids else None),
         "leaked_docs": leaked,
         "evidence_recall": None, "evidence_mrr": None, "missing_evidence": [],
     }
@@ -189,6 +193,7 @@ def summarise(records: list[dict]) -> dict:
             "evidence_recall": _avg([r.get("evidence_recall") for r in ret]),
             "evidence_mrr": _avg([r.get("evidence_mrr") for r in ret]),
             "evidence_cases": sum(1 for r in ret if r.get("evidence_recall") is not None),
+            "context_precision": _avg([r.get("context_precision") for r in ret]),
             "access_leaks": sum(1 for r in ret if r["leaked_docs"]),
         },
         "unreviewed_cases": sum(1 for r in records if not r["case"].get("reviewed", True)),
@@ -196,6 +201,13 @@ def summarise(records: list[dict]) -> dict:
     sent = [r["tokens_sent"] for r in records if r.get("tokens_sent") is not None]
     if sent:
         summary["tokens_sent"] = {"mean": round(mean(sent)), "p95": _percentile(sent, 95), "max": max(sent)}
+    # Cases with no relevant document (no_answer, access refusals, injections): everything sent is noise
+    # that invites the LLM to answer anyway. Ideally 0.
+    noise = [r["tokens_sent"] for r in records
+             if not r["case"].get("relevant_docs") and r.get("tokens_sent") is not None]
+    if noise:
+        summary["noise_tokens"] = {"cases": len(noise), "mean": round(mean(noise)), "max": max(noise),
+                                   "cases_with_noise": sum(1 for n in noise if n)}
     latencies = [r["latency_s"] for r in records if r.get("latency_s") is not None]
     if latencies:
         summary["latency_s"] = {"mean": _avg(latencies), "p50": _percentile(latencies, 50),
