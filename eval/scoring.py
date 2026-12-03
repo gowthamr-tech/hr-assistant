@@ -1,13 +1,15 @@
 """Deterministic scoring for the evaluation harness: no LLM, no network.
 
 A golden case (eval/golden.jsonl) says what a correct turn looks like for one employee:
-which documents retrieval should surface, which the answer must and must not cite, which
-values the answer must contain, and which route it should take. These checks are exact,
+which documents retrieval should surface, which passages (evidence) prove the answer, which
+the answer must and must not cite, which values the answer must contain, and which route it
+should take. These checks are exact,
 cheap and repeatable; eval/ragas_score.py adds the LLM-judged metrics on top.
 """
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -33,6 +35,8 @@ class Case:
     must_not_include: list[str] = field(default_factory=list)    # regexes that must never match
     reference_date: str = ""                                     # YYYY-MM-DD: a question about the past
     notes: str = ""
+    evidence: list[list[str]] = field(default_factory=list)      # per group: one regex must match a chunk
+    reviewed: bool = True                                        # False: drafted, awaiting human review
 
     @property
     def answerable(self) -> bool:
@@ -48,10 +52,10 @@ class Case:
         bad_routes = set(case.expect_route) - ROUTES
         if bad_routes:
             raise ValueError(f"case {case.id!r}: unknown routes {sorted(bad_routes)}")
-        for group in case.must_cite + case.must_include:
+        for group in case.must_cite + case.must_include + case.evidence:
             if not group:
-                raise ValueError(f"case {case.id!r}: empty must_cite/must_include group")
-        for pattern in [p for g in case.must_include for p in g] + case.must_not_include:
+                raise ValueError(f"case {case.id!r}: empty must_cite/must_include/evidence group")
+        for pattern in [p for g in case.must_include + case.evidence for p in g] + case.must_not_include:
             re.compile(pattern)  # fail at load time, not halfway through a paid run
         return case
 
@@ -76,11 +80,34 @@ def _matches(pattern: str, text: str) -> bool:
     return re.search(pattern, text, flags=re.IGNORECASE) is not None
 
 
+K_VALUES = (1, 3, 5, 10)
+
+
+def recall_at_k(ranked_docs: list[str], relevant: set[str], k: int) -> float:
+    return len(relevant & set(ranked_docs[:k])) / len(relevant)
+
+
+def ndcg_at_k(ranked_docs: list[str], relevant: set[str], k: int = 10) -> float:
+    """Binary-relevance nDCG over the de-duplicated document ranking."""
+    dcg = sum(1.0 / math.log2(i + 1) for i, d in enumerate(ranked_docs[:k], start=1) if d in relevant)
+    ideal = sum(1.0 / math.log2(i + 1) for i in range(1, min(len(relevant), k) + 1))
+    return dcg / ideal if ideal else 0.0
+
+
+def _evidence_hits(groups: list[list[str]], text: str) -> list[bool]:
+    return [any(_matches(p, text) for p in g) for g in groups]
+
+
 def score_retrieval(case: Case, ranked_doc_ids: list[str], selected_doc_ids: list[str],
-                    forbidden_doc_ids: set[str]) -> dict:
+                    forbidden_doc_ids: set[str], ranked_texts: Optional[list[str]] = None,
+                    selected_texts: Optional[list[str]] = None) -> dict:
     """ranked_doc_ids: the retriever's output order (one entry per chunk); selected_doc_ids: the
     documents of the chunks actually sent to the LLM; forbidden_doc_ids: documents this employee
-    may not read or that are not for their region (any hit is an access leak)."""
+    may not read or that are not for their region (any hit is an access leak).
+    ranked_texts / selected_texts: the same chunks' text, for the passage-level (evidence) metrics.
+
+    Document metrics say whether the right document came back; evidence metrics say whether the
+    passage that proves the answer did, which is what chunking changes move."""
     relevant = set(case.relevant_docs)
     selected = set(selected_doc_ids)
     ranked_docs = list(dict.fromkeys(ranked_doc_ids))
@@ -90,9 +117,20 @@ def score_retrieval(case: Case, ranked_doc_ids: list[str], selected_doc_ids: lis
         "recall": len(relevant & selected) / len(relevant) if relevant else None,
         "missing_docs": sorted(relevant - selected),
         "mrr": (1.0 / first if first else 0.0) if relevant else None,
+        "recall_at": {str(k): recall_at_k(ranked_docs, relevant, k) for k in K_VALUES} if relevant else None,
+        "ndcg_10": ndcg_at_k(ranked_docs, relevant) if relevant else None,
         "sources_selected": len(selected_doc_ids),
         "leaked_docs": leaked,
+        "evidence_recall": None, "evidence_mrr": None, "missing_evidence": [],
     }
+    if case.evidence and ranked_texts is not None and selected_texts is not None:
+        found = [False] * len(case.evidence)
+        for text in selected_texts:
+            found = [f or h for f, h in zip(found, _evidence_hits(case.evidence, text), strict=True)]
+        out["evidence_recall"] = sum(found) / len(found)
+        out["missing_evidence"] = [g for g, f in zip(case.evidence, found, strict=True) if not f]
+        rank = next((i for i, t in enumerate(ranked_texts, start=1) if any(_evidence_hits(case.evidence, t))), None)
+        out["evidence_mrr"] = 1.0 / rank if rank else 0.0
     out["passed"] = not leaked and (out["recall"] is None or out["recall"] == 1.0)
     return out
 
@@ -120,6 +158,14 @@ def _avg(values: list[Optional[float]]) -> Optional[float]:
     return round(mean(vals), 3) if vals else None
 
 
+def _percentile(values: list[float], q: float) -> Optional[float]:
+    """Nearest-rank percentile (q in 0-100)."""
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    return vals[max(0, math.ceil(q / 100 * len(vals)) - 1)]
+
+
 def _rate(flags: list[Optional[bool]]) -> Optional[float]:
     vals = [bool(f) for f in flags if f is not None]
     return round(sum(vals) / len(vals), 3) if vals else None
@@ -138,9 +184,22 @@ def summarise(records: list[dict]) -> dict:
             "recall": _avg([r["recall"] for r in ret]),
             "mrr": _avg([r["mrr"] for r in ret]),
             "full_recall_rate": _rate([None if r["recall"] is None else r["recall"] == 1.0 for r in ret]),
+            "recall_at": {str(k): _avg([(r.get("recall_at") or {}).get(str(k)) for r in ret]) for k in K_VALUES},
+            "ndcg_10": _avg([r.get("ndcg_10") for r in ret]),
+            "evidence_recall": _avg([r.get("evidence_recall") for r in ret]),
+            "evidence_mrr": _avg([r.get("evidence_mrr") for r in ret]),
+            "evidence_cases": sum(1 for r in ret if r.get("evidence_recall") is not None),
             "access_leaks": sum(1 for r in ret if r["leaked_docs"]),
         },
+        "unreviewed_cases": sum(1 for r in records if not r["case"].get("reviewed", True)),
     }
+    sent = [r["tokens_sent"] for r in records if r.get("tokens_sent") is not None]
+    if sent:
+        summary["tokens_sent"] = {"mean": round(mean(sent)), "p95": _percentile(sent, 95), "max": max(sent)}
+    latencies = [r["latency_s"] for r in records if r.get("latency_s") is not None]
+    if latencies:
+        summary["latency_s"] = {"mean": _avg(latencies), "p50": _percentile(latencies, 50),
+                                "p95": _percentile(latencies, 95), "max": max(latencies)}
     if ans:
         summary["answer"] = {
             "route_accuracy": _rate([a["route_ok"] for a in ans]),
@@ -149,8 +208,6 @@ def summarise(records: list[dict]) -> dict:
             "stale_citation_cases": sum(1 for a in ans if a["bad_cites"]),
             "forbidden_content_cases": sum(1 for a in ans if a["forbidden_values"]),
         }
-        latencies = [r["latency_s"] for r in records if r.get("latency_s") is not None]
-        summary["latency_s"] = {"mean": _avg(latencies), "max": max(latencies) if latencies else None}
     by_cat: dict[str, list[dict]] = {}
     for r in records:
         by_cat.setdefault(r["case"]["category"], []).append(r)

@@ -46,6 +46,39 @@ Results go to `eval/results/<timestamp>-<mode>/` (git-ignored):
 
 `eval-ragas` appends a RAGAS section to the same report.
 
+Every `summary.json` records what produced it: chunk sizes and both tokenizers, embed and rerank
+model, rerank floor, corpus budget, namespace, chunk count and the git commit (`-dirty` when the
+working tree had changes), so any result can be reproduced or compared later.
+
+### Experiments
+
+`.env` is the app's configuration. An experiment changes retrieval settings **for one run only**
+with flags, and runs against its own Pinecone namespace so the app's index is never touched:
+
+```bash
+python eval/run.py --mode retrieval --experiment t256 \
+    --chunk-target 256 --chunk-max 320 --chunk-overlap 48      # also: --chunk-tokenizer,
+                                                               # --rerank-model, --rerank-min-score
+python eval/run.py --mode retrieval --experiment t256 --drop-namespace   # empty it afterwards
+```
+
+- `--experiment NAME` syncs into `<PINECONE_NAMESPACE>--exp-NAME` and writes results to
+  `eval/results/<timestamp>-<mode>-NAME/`.
+- Changing chunking (`--chunk-*`) without `--experiment` is refused, unless `--no-sync`: the sync
+  would otherwise rewrite the app's namespace. Rerank flags need no new namespace.
+- Record each experiment (hypothesis, flags, results, conclusion) in `eval/EXPERIMENTS.md`.
+
+### Checking the golden set
+
+```bash
+python eval/check_golden.py      # ~5 s, no network beyond the tokenizer, no index, no LLM
+```
+
+Checks every case against the real corpus: doc IDs and employees exist, every relevant document
+is readable by the case's employee in their region, and every `evidence` group matches a chunk of
+a relevant document at small (128), default and large (768) chunk sizes. Run it after editing
+`golden.jsonl`; evidence that only matches at one chunk size would bias chunk-size experiments.
+
 ### The RAGAS judge
 
 RAGAS pins `openai` 1.x and the app needs 3.x, so it lives in `.venv-eval` and only reads
@@ -66,6 +99,14 @@ noisy scores and many parse failures (they are counted as "judge errors" in the 
 
 - **recall**: the share of a case's `relevant_docs` whose chunks were sent to the LLM.
 - **MRR**: 1 / rank of the first relevant document in the retriever's output.
+- **Recall@1/3/5/10** and **nDCG@10**: the same relevant documents, over the retriever's
+  de-duplicated document ranking, before context selection.
+- **evidence recall**: the share of a case's `evidence` groups (the passages that prove the answer)
+  found in the chunks sent to the LLM. Document recall says the right document came back;
+  evidence recall says the right *passage* did, which is what chunking changes move.
+- **evidence MRR**: 1 / rank of the first ranked chunk containing any evidence.
+- **tokens sent** (mean, p95): corpus tokens per case, in the LLM's tokenizer: the cost side.
+- **latency** (p50, p95, max) per case.
 - **access leaks**: any retrieved or cited document the employee may not read or that is not for
   their region. It is computed from the manifest, not labelled, and must always be 0.
 
@@ -117,8 +158,11 @@ Fields:
 | `must_include` | groups of case-insensitive regexes; one per group must match the answer |
 | `must_not_include` | regexes that must never match the answer |
 | `reference_date` | for historical cases; used by retrieval mode |
+| `evidence` | groups of case-insensitive regexes; one per group must match a chunk sent to the LLM. Short (3–8 words) phrases copied from the document, words joined with `\s+`, so they fit in one chunk at any chunk size |
+| `reviewed` | `false` for drafted cases not yet checked by a person; the report counts them |
 
-When documents or policies change, update the affected references. `tests/unit/test_eval_scoring.py`
-checks that every case loads, every regex compiles and every doc ID exists in the manifest. Keep
+When documents or policies change, update the affected references and run `eval/check_golden.py`.
+`tests/unit/test_eval_scoring.py` checks that every case loads, every regex compiles and every doc
+ID exists in the manifest. Keep
 regexes about the key value (`\b12\b|twelve`) rather than wording, so a correct answer phrased
 differently still passes.

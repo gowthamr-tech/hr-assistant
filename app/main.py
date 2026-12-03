@@ -65,7 +65,8 @@ def initialise(settings: Settings, llm: Optional[LLMClient] = None, ocr=None, kb
             kwargs = {"ocr": ocr} if ocr is not None else {}
             kb = run_ingestion(settings.corpus_dir, settings.manifest_path, settings.db_path,
                                backend_factory or pinecone_factory(settings),
-                               rerank_min_score=settings.pinecone_rerank_min_score, **kwargs)
+                               rerank_min_score=settings.pinecone_rerank_min_score,
+                               chunking=settings.chunking, **kwargs)
 
         if llm is None:
             try:

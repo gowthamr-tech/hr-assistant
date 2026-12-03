@@ -2,6 +2,7 @@
 import pytest
 
 from app.config import load_settings
+from app.ingestion.chunker import DEFAULT_CHUNKING, ChunkConfig
 from app.llm import tokens
 
 
@@ -61,7 +62,8 @@ def test_hf_tokenizer_counts_without_truncation():
 
 
 def _clear_env(monkeypatch):
-    for name in ("LLM_TOKENIZER", "CHUNK_TOKENIZER", "MAX_CORPUS_TOKENS", "LLM_MODEL", "APP_ENV"):
+    for name in ("LLM_TOKENIZER", "CHUNK_TOKENIZER", "MAX_CORPUS_TOKENS", "LLM_MODEL", "APP_ENV",
+                 "CHUNK_TARGET_TOKENS", "CHUNK_MAX_TOKENS", "CHUNK_OVERLAP_TOKENS"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -93,3 +95,23 @@ def test_production_self_hosted_llm_needs_an_explicit_tokenizer(monkeypatch):
         load_settings()
     monkeypatch.setenv("LLM_TOKENIZER", "hf:Qwen/Qwen3-8B-AWQ")
     assert load_settings().llm_tokenizer == "hf:Qwen/Qwen3-8B-AWQ"
+
+
+def test_settings_read_chunk_sizes_from_env(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    assert load_settings().chunking == DEFAULT_CHUNKING
+    monkeypatch.setenv("CHUNK_TARGET_TOKENS", "256")
+    monkeypatch.setenv("CHUNK_MAX_TOKENS", "320")
+    monkeypatch.setenv("CHUNK_OVERLAP_TOKENS", "32")
+    assert load_settings().chunking == ChunkConfig(256, 320, 32)
+
+
+def test_settings_refuse_overlap_not_below_target(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("CHUNK_TARGET_TOKENS", "128")
+    monkeypatch.setenv("CHUNK_OVERLAP_TOKENS", "128")
+    with pytest.raises(ValueError, match="CHUNK_"):
+        load_settings()
+

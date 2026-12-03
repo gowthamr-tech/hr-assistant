@@ -81,8 +81,10 @@ All settings come from environment variables, loaded once by `config.get_setting
 - What gets indexed: `retriever.index_text` (title, section path, chunk). Changing it changes every
   content hash, so the next start re-embeds the whole namespace.
 - Context selection: `RagEngine.select_sources`, `MAX_CHUNKS`, `MAX_CHUNKS_PER_DOC`.
-- Chunk size and overlap: `chunker.TARGET_TOKENS`, `MAX_TOKENS`, `OVERLAP_TOKENS`. Changed chunks are
-  re-embedded and stale ids deleted at the next start.
+- Chunk size and overlap: `ChunkConfig` in `chunker.py`, set with `CHUNK_TARGET_TOKENS`,
+  `CHUNK_MAX_TOKENS`, `CHUNK_OVERLAP_TOKENS` (counted with `CHUNK_TOKENIZER`). Changed chunks are
+  re-embedded and stale ids deleted at the next start. Try values first with an eval experiment
+  (`docs/EVALUATION.md`), which uses its own namespace.
 - Keep the eligibility filter **before** `search`; never filter afterwards.
   `test_restricted_documents_never_reach_the_llm` will catch a mistake here.
 

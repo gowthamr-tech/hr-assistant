@@ -7,6 +7,7 @@ from datetime import date
 from functools import lru_cache
 from typing import Optional
 
+from app.ingestion.chunker import DEFAULT_CHUNKING, ChunkConfig
 from app.llm.tokens import default_prompt_spec
 
 MAX_CORPUS_TOKENS = 3000                              # per LLM call, in the LLM's own tokens
@@ -66,6 +67,7 @@ class Settings:
     max_corpus_tokens: int = MAX_CORPUS_TOKENS
     # ---- tokenizers (see app/llm/tokens.py): "hf:<repo>" or "tiktoken:<encoding>"
     chunk_tokenizer: str = CHUNK_TOKENIZER  # sizes chunks; fixed per index (changing it re-chunks)
+    chunking: ChunkConfig = DEFAULT_CHUNKING  # chunk sizes in chunk-tokenizer tokens; fixed per index too
     llm_tokenizer: str = "tiktoken:o200k_base"  # counts the corpus budget of every LLM call
     api_keys: dict = field(default_factory=dict)
     ollama_base_url: str = "http://localhost:11434/v1"
@@ -115,6 +117,17 @@ _DEFAULT_MODELS = {
 }
 
 
+def _chunking_from_env() -> ChunkConfig:
+    d = DEFAULT_CHUNKING
+    values = {"target_tokens": _env_num("CHUNK_TARGET_TOKENS", str(d.target_tokens), int),
+              "max_tokens": _env_num("CHUNK_MAX_TOKENS", str(d.max_tokens), int),
+              "overlap_tokens": _env_num("CHUNK_OVERLAP_TOKENS", str(d.overlap_tokens), int)}
+    try:
+        return ChunkConfig(**values)
+    except ValueError as exc:
+        raise ValueError(f"CHUNK_TARGET_TOKENS / CHUNK_MAX_TOKENS / CHUNK_OVERLAP_TOKENS: {exc}") from exc
+
+
 def load_settings() -> Settings:
     today_raw = _env("APP_TODAY")
     app_today = None
@@ -152,6 +165,7 @@ def load_settings() -> Settings:
         request_deadline_s=_env_num("REQUEST_DEADLINE_S", "27", minimum=1),
         max_corpus_tokens=_env_num("MAX_CORPUS_TOKENS", str(MAX_CORPUS_TOKENS), int, minimum=500),
         chunk_tokenizer=_env("CHUNK_TOKENIZER", CHUNK_TOKENIZER),
+        chunking=_chunking_from_env(),
         llm_tokenizer=_env("LLM_TOKENIZER", default_prompt_spec(provider, model)),
         api_keys={
             "anthropic": _env("ANTHROPIC_API_KEY"),

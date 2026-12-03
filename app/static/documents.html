@@ -287,7 +287,7 @@
 const $ = (id) => document.getElementById(id);
 const REGIONS = ["GLOBAL", "IN", "US", "DE"];
 const DEFAULT_HR = "E1001";
-const MAX_TOKENS = 400, TARGET_TOKENS = 320;
+let MAX_TOKENS = 480, TARGET_TOKENS = 384;  // replaced by the server's chunk settings in loadDocs()
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
@@ -346,6 +346,7 @@ async function loadDocs() {
   try {
     const data = await api("/admin/documents");
     state.docs = data.documents;
+    if (data.options.chunking) ({ max_tokens: MAX_TOKENS, target_tokens: TARGET_TOKENS } = data.options.chunking);
     const t = data.totals;
     const sync = t.index_synced ? `${esc(t.search_backend)} synced` : (t.search_backend === "none" ? "no search index" : `${esc(t.search_backend)} not synced`);
     $("totals").innerHTML = `${t.documents} docs · ${t.chunks} chunks${t.failed ? ` · <span style="color:var(--err)">${t.failed} failed</span>` : ""} · ${sync}`;

@@ -21,7 +21,7 @@ from typing import Callable, Optional
 from app.db import repositories as repo
 from app.db.database import connection
 from app.ingestion import extractors
-from app.ingestion.chunker import MAX_TOKENS, OVERLAP_TOKENS, TARGET_TOKENS, chunk_document
+from app.ingestion.chunker import DEFAULT_CHUNKING, ChunkConfig, chunk_document
 from app.ingestion.holidays import extract_holidays
 from app.ingestion.models import Chunk, DocMeta, ExtractedDoc
 from app.ingestion.trace import DocTrace, EventLog, SectionInfo, capture_logs, chunk_overlaps
@@ -162,7 +162,8 @@ class ProcessedDoc:
 
 
 def process_document(meta: DocMeta, corpus: Path, ocr: Optional[extractors.OcrFn],
-                     trace: Optional[DocTrace] = None, finish: bool = True) -> ProcessedDoc:
+                     trace: Optional[DocTrace] = None, finish: bool = True,
+                     chunking: ChunkConfig = DEFAULT_CHUNKING) -> ProcessedDoc:
     """Extract, section, chunk and dedupe one document, recording every step in its trace.
     An extraction failure is recorded as trace.status == "failed" with no chunks. On success the
     trace is marked "ok" unless `finish` is False (the caller still has steps to log)."""
@@ -200,7 +201,7 @@ def process_document(meta: DocMeta, corpus: Path, ocr: Optional[extractors.OcrFn
                       + (", and chunks never cross a page boundary" if extracted.paginated else ""), level="warning")
 
         sections: list[dict] = []
-        all_chunks = chunk_document(extracted, sections_out=sections)
+        all_chunks = chunk_document(extracted, chunking, sections_out=sections)
         trace.sections = [SectionInfo(index=i, **s) for i, s in enumerate(sections)]
         trace.chunks = all_chunks
         trace.log("sections", f"Grouped into {len(sections)} section(s) by heading hierarchy",
@@ -218,8 +219,9 @@ def process_document(meta: DocMeta, corpus: Path, ocr: Optional[extractors.OcrFn
         tokens = [c.token_count for c in all_chunks]
         if tokens:
             trace.log("chunk", f"Split into {len(all_chunks)} chunk(s): {min(tokens)}\u2013{max(tokens)} tokens, "
-                               f"avg {round(sum(tokens) / len(tokens))} (target {TARGET_TOKENS}, max {MAX_TOKENS}, "
-                               f"overlap {OVERLAP_TOKENS})", chunks=len(all_chunks))
+                               f"avg {round(sum(tokens) / len(tokens))} (target {chunking.target_tokens}, "
+                               f"max {chunking.max_tokens}, overlap {chunking.overlap_tokens})",
+                      chunks=len(all_chunks))
 
         # identical repeated passages inside one document add nothing for retrieval
         first_with_text: dict[str, str] = {}
@@ -280,6 +282,7 @@ def run_ingestion(
     backend_factory: Optional[Callable[[], SearchBackend]] = None,
     ocr: Optional[extractors.OcrFn] = extractors.tesseract_ocr,
     rerank_min_score: float = 0.0,
+    chunking: ChunkConfig = DEFAULT_CHUNKING,
 ) -> KnowledgeBase:
     started = time.monotonic()
     report = IngestionReport()
@@ -297,7 +300,7 @@ def run_ingestion(
     holiday_names: dict[tuple[str, date], str] = {}
     traces: dict[str, DocTrace] = {}
     for meta in metas:
-        done = process_document(meta, corpus, ocr)
+        done = process_document(meta, corpus, ocr, chunking=chunking)
         traces[meta.doc_id] = done.trace
         if done.extracted is None:
             report.errors[meta.doc_id] = done.trace.error or "failed"

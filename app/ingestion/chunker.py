@@ -5,8 +5,9 @@
    a chunk that never repeats its topic words is still found by them. A chunk never mixes
    two sections, so its locator (nearest heading, or page) is exact for citations.
 2. Windows. Section text is split into lines and sentences and packed into windows of about
-   TARGET_TOKENS (never more than MAX_TOKENS). Consecutive windows share OVERLAP_TOKENS of
-   trailing sentences, so a rule that straddles a boundary is whole in at least one chunk.
+   `ChunkConfig.target_tokens` (never more than `max_tokens`). Consecutive windows share up to
+   `overlap_tokens` of trailing sentences, so a rule that straddles a boundary is whole in at
+   least one chunk.
 3. Tables. Rendered as Markdown with their header row; a long table is split by rows with
    the header repeated in every piece. Tables are never overlapped or merged mid-row.
 4. Pages. In a paginated document without headings, a chunk never straddles two pages, so
@@ -21,12 +22,35 @@ from typing import Optional
 from app.ingestion.models import Block, Chunk, ExtractedDoc
 from app.llm.tokens import count_chunk_tokens
 
-# Counted with the chunk tokenizer (app/llm/tokens.py; default: the bge-reranker-v2-m3 tokenizer, which
-# reads ~1.2x the tokens cl100k_base does on this corpus). The reranker scores query + indexed text
-# (title | heading path + chunk) and accepts 1,024 tokens per pair, so MAX_TOKENS leaves ample room.
-TARGET_TOKENS = 384
-MAX_TOKENS = 480
-OVERLAP_TOKENS = 72
+
+@dataclass(frozen=True)
+class ChunkConfig:
+    """Chunk sizes, counted with the chunk tokenizer (app/llm/tokens.py; by default bge-reranker-v2-m3's,
+    which reads ~1.2x the tokens cl100k_base does on this corpus). The reranker scores query + indexed
+    text (title | heading path + chunk) and accepts 1,024 tokens per pair, so the defaults leave ample room.
+
+    Part of the index's identity: changing any value re-chunks every document, and the next sync
+    re-embeds them. Set from CHUNK_TARGET_TOKENS / CHUNK_MAX_TOKENS / CHUNK_OVERLAP_TOKENS."""
+    target_tokens: int = 384
+    max_tokens: int = 480
+    overlap_tokens: int = 72
+
+    def __post_init__(self) -> None:
+        if self.max_tokens < 32:
+            raise ValueError(f"chunk max_tokens must be >= 32, got {self.max_tokens}")
+        if not 16 <= self.target_tokens <= self.max_tokens:
+            raise ValueError(f"chunk target_tokens must be between 16 and max_tokens ({self.max_tokens}), "
+                             f"got {self.target_tokens}")
+        if not 0 <= self.overlap_tokens < self.target_tokens:
+            raise ValueError(f"chunk overlap_tokens must be >= 0 and below target_tokens ({self.target_tokens}), "
+                             f"got {self.overlap_tokens}")
+
+    def as_dict(self) -> dict:
+        return {"target_tokens": self.target_tokens, "max_tokens": self.max_tokens,
+                "overlap_tokens": self.overlap_tokens}
+
+
+DEFAULT_CHUNKING = ChunkConfig()
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])")
 
@@ -147,11 +171,11 @@ def _size(units: list[_Unit]) -> int:
     return sum(u.tokens + 1 for u in units)
 
 
-def _overlap_tail(window: list[_Unit]) -> list[_Unit]:
-    """Trailing sentences (never tables) worth at most OVERLAP_TOKENS, to start the next window."""
+def _overlap_tail(window: list[_Unit], overlap_tokens: int) -> list[_Unit]:
+    """Trailing sentences (never tables) worth at most `overlap_tokens`, to start the next window."""
     tail: list[_Unit] = []
     for u in reversed(window):
-        if u.table or _size(tail) + u.tokens + 1 > OVERLAP_TOKENS:
+        if u.table or _size(tail) + u.tokens + 1 > overlap_tokens:
             break
         tail.insert(0, u)
     return tail
@@ -165,8 +189,8 @@ def _locator(doc: ExtractedDoc, heading: Optional[str], page: Optional[int]) -> 
     return doc.meta.title
 
 
-def chunk_document(doc: ExtractedDoc, target_tokens: int = TARGET_TOKENS,
-                   max_tokens: int = MAX_TOKENS, sections_out: Optional[list[dict]] = None) -> list[Chunk]:
+def chunk_document(doc: ExtractedDoc, config: ChunkConfig = DEFAULT_CHUNKING,
+                   sections_out: Optional[list[dict]] = None) -> list[Chunk]:
     """Split a document into chunks. If `sections_out` is given, one dict per section is appended
     to it (heading, path, block/table/unit/token counts, first chunk position, chunk count)."""
     chunks: list[Chunk] = []
@@ -187,8 +211,8 @@ def chunk_document(doc: ExtractedDoc, target_tokens: int = TARGET_TOKENS,
 
     for section in _sections(doc):
         prefix = f"## {section.heading}\n" if section.heading else ""
-        budget = max_tokens - count_chunk_tokens(prefix) - 2
-        target = min(target_tokens, budget)
+        budget = config.max_tokens - count_chunk_tokens(prefix) - 2
+        target = min(config.target_tokens, budget)
         window: list[_Unit] = []
         fresh = 0  # units in the window that are not overlap carried from the previous chunk
         units = _units(section.blocks, budget)
@@ -200,7 +224,7 @@ def chunk_document(doc: ExtractedDoc, target_tokens: int = TARGET_TOKENS,
             if window and (page_break or _size(window) + unit.tokens + 1 > target):
                 if fresh:
                     emit(section, window, prefix)
-                carry = [] if page_break or unit.table else _overlap_tail(window)
+                carry = [] if page_break or unit.table else _overlap_tail(window, config.overlap_tokens)
                 while carry and _size(carry) + unit.tokens + 1 > budget:
                     carry.pop(0)
                 window, fresh = carry, 0

@@ -1,10 +1,11 @@
 """The evaluation harness's deterministic scoring, and the golden set's own consistency."""
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from eval.scoring import Case, load_cases, score_answer, score_retrieval, summarise
+from eval.scoring import Case, load_cases, ndcg_at_k, recall_at_k, score_answer, score_retrieval, summarise
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -50,6 +51,10 @@ def test_case_validation():
         case(expect_route=["answer"])
     with pytest.raises(ValueError, match="empty"):
         case(must_cite=[[]])
+    with pytest.raises(ValueError, match="empty"):
+        case(evidence=[[]])
+    with pytest.raises(re.error):
+        case(evidence=[["unclosed ("]])
 
 
 def test_summary_counts():
@@ -69,3 +74,43 @@ def test_golden_set_is_consistent_with_the_manifest_and_employees():
         assert named <= manifest, f"{c.id}: unknown doc ids {sorted(named - manifest)}"
         assert c.employee.startswith("E"), c.id
         assert c.reference.strip(), c.id
+
+
+def test_recall_at_k_and_ndcg():
+    ranked = ["X", "A", "Y", "B"]
+    assert recall_at_k(ranked, {"A", "B"}, 1) == 0.0
+    assert recall_at_k(ranked, {"A", "B"}, 3) == 0.5
+    assert recall_at_k(ranked, {"A", "B"}, 10) == 1.0
+    assert ndcg_at_k(["A", "B"], {"A", "B"}) == pytest.approx(1.0)
+    assert ndcg_at_k(["X", "A"], {"A"}) == pytest.approx(0.6309, abs=1e-4)  # 1/log2(3)
+    assert ndcg_at_k(["X", "Y"], {"A"}) == 0.0
+
+
+def test_evidence_metrics_score_the_passage_not_the_document():
+    c = case(relevant_docs=["V2"], evidence=[[r"12\s+working\s+days"], [r"medical\s+certificate"]])
+    ranked = ["V2 intro about leave", "V2: 12 working days of paid sick leave", "V2: a medical certificate after 3 days"]
+    out = score_retrieval(c, ["V2", "V2", "V2"], ["V2"], set(), ranked_texts=ranked, selected_texts=[ranked[0]])
+    assert out["recall"] == 1.0                  # the document was sent ...
+    assert out["evidence_recall"] == 0.0         # ... but not the passage that proves the answer
+    assert out["evidence_mrr"] == 0.5            # first proving chunk ranked 2nd
+    assert len(out["missing_evidence"]) == 2
+    out = score_retrieval(c, ["V2"] * 3, ["V2", "V2"], set(), ranked_texts=ranked, selected_texts=ranked[1:])
+    assert out["evidence_recall"] == 1.0 and out["missing_evidence"] == []
+
+
+def test_evidence_not_scored_without_evidence_or_texts():
+    out = score_retrieval(case(relevant_docs=["A"]), ["A"], ["A"], set(), ranked_texts=["t"], selected_texts=["t"])
+    assert out["evidence_recall"] is None and out["evidence_mrr"] is None
+
+
+def test_summary_percentiles_tokens_and_unreviewed():
+    def rec(latency, sent, reviewed=True):
+        return {"case": {"category": "policy", "reviewed": reviewed}, "passed": True, "error": None,
+                "latency_s": latency, "tokens_sent": sent,
+                "retrieval": {"recall": 1.0, "mrr": 1.0, "leaked_docs": [], "recall_at": {"1": 1.0, "3": 1.0,
+                              "5": 1.0, "10": 1.0}, "ndcg_10": 1.0, "evidence_recall": 0.5, "evidence_mrr": 1.0}}
+    s = summarise([rec(i / 10, 100 * i, reviewed=i != 3) for i in range(1, 21)])
+    assert s["latency_s"]["p50"] == 1.0 and s["latency_s"]["p95"] == 1.9 and s["latency_s"]["max"] == 2.0
+    assert s["tokens_sent"]["p95"] == 1900
+    assert s["retrieval"]["evidence_recall"] == 0.5 and s["retrieval"]["evidence_cases"] == 20
+    assert s["unreviewed_cases"] == 1

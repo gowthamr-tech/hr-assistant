@@ -167,7 +167,9 @@ async def list_documents(request: Request) -> JSONResponse:
                        "search_backend": r.search_backend, "index_synced": r.index_synced,
                        "index_sync": r.index_sync},
             "options": {"doc_types": sorted(VALID_DOC_TYPES), "access_levels": sorted(VALID_ACCESS),
-                        "max_upload_bytes": up.MAX_UPLOAD_BYTES},
+                        "max_upload_bytes": up.MAX_UPLOAD_BYTES,
+                        "chunking": {**STATE.settings.chunking.as_dict(),
+                                     "tokenizer": STATE.settings.chunk_tokenizer}},
         })
     return await _as_hr(request, work)
 
@@ -243,7 +245,8 @@ def _ingest_upload(meta: DocMeta, staged: str, trace: DocTrace) -> None:
     with _KB_LOCK:
         trace.status = "processing"
         try:
-            processed = process_document(replace(meta, file=staged), corpus, OCR, trace, finish=False)
+            processed = process_document(replace(meta, file=staged), corpus, OCR, trace, finish=False,
+                                         chunking=settings.chunking)
             if processed.extracted is None:
                 trace.log("upload", "Upload discarded: the corpus, manifest and index are unchanged", level="error")
                 return

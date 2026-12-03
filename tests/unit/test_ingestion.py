@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.ingestion.chunker import chunk_document, render_table
+from app.ingestion.chunker import ChunkConfig, chunk_document, render_table
 from app.ingestion.holidays import extract_holidays, parse_date_text
 from app.ingestion.models import Block, DocMeta, ExtractedDoc
 from app.ingestion.pipeline import load_manifest, run_ingestion
@@ -79,7 +79,7 @@ def test_long_table_split_repeats_header():
                                     for i in range(1, 60)]
     meta = DocMeta("T", "t.md", "T", "calendar", ("IN",), date(2026, 1, 1), "all")
     chunks = chunk_document(ExtractedDoc(meta, [Block("heading", "Dates"), Block("table", rows=rows)], False),
-                            max_tokens=200)
+                            ChunkConfig(target_tokens=150, max_tokens=200))
     assert len(chunks) > 1
     for c in chunks:
         assert "| Date | Holiday |" in c.text and c.locator == "Dates" and c.token_count <= 200

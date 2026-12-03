@@ -93,7 +93,6 @@ class Retriever:
         lexical: dict[str, float] = {}
         dense: dict[str, float] = {}
         fused: dict[str, float] = {}
-        print("calls ===>> ",calls," results ===>> ",results)
         for (kind, _), hits in zip(calls, results, strict=True):
             best = lexical if kind == "text" else dense
             for rank, (cid, score) in enumerate(hits):
@@ -113,7 +112,6 @@ class Retriever:
         kept.sort(key=lambda cid: (-fused[cid], cid))
         scored = [ScoredChunk(self._by_id[cid], fused[cid], lexical.get(cid, 0.0), dense.get(cid, 0.0))
                   for cid in kept]
-        log.info("scored ===>> here ",scored)
         return self._rerank(question or queries[0], scored)[:limit]
 
     def _run(self, kind: str, query: str, allowed: set[str]) -> list[tuple[str, float]]:

@@ -20,7 +20,10 @@ tests/
 │   ├── test_precedence.py        # 19
 │   ├── test_tools.py             # 18
 │   ├── test_ingestion.py         # 14
-│   ├── test_chunker.py           # 7
+│   ├── test_chunker.py           # 10
+│   ├── test_tokens.py            # 12
+│   ├── test_eval_scoring.py      # 10
+│   ├── test_eval_experiments.py  # 6
 │   ├── test_retriever.py         # 6
 │   ├── test_pinecone_store.py    # 7
 │   └── test_guards_and_pii.py    # 13
@@ -67,7 +70,9 @@ tests/
 | `unit/test_precedence.py` | All three worked-example cases; authority, scope, recency; unresolved conflict; agreement isn't conflict; per-band values; wording vs negation; upcoming changes; eligibility per role, region and date |
 | `unit/test_tools.py` | Permission matrix (10 cases); no phone in results; team-leave rules and overlap edges; apply success, dry run, every rejection code; concurrency (no overdraw, no double booking); cancel rules and balance restoration |
 | `unit/test_ingestion.py` | Every format; OCR; heading locators; header, footer and title removal; metadata tables; DOCX tables; holiday extraction; date parsing; table split with repeated header; malformed manifest; bad files; real corpus (skipped if `./data` or Tesseract is missing) |
-| `unit/test_chunker.py` | Heading path follows levels; long sections split with overlap within the token limits; no chunk is only overlap; pages not straddled without headings; tables not overlapped; over-long sentence hard-split; list lines keep their breaks |
+| `unit/test_chunker.py` | Heading path follows levels; long sections split with overlap within the token limits; no chunk is only overlap; pages not straddled without headings; tables not overlapped; over-long sentence hard-split; list lines keep their breaks; `ChunkConfig` target and overlap take effect; invalid combinations refused |
+| `unit/test_eval_scoring.py` | Document recall, MRR, Recall@k, nDCG@10; evidence (passage) recall and MRR; case validation incl. evidence; summary percentiles, tokens sent, unreviewed count; golden set consistent with manifest |
+| `unit/test_eval_experiments.py` | Eval experiment flags override settings; changed chunking without `--experiment` refused; experiment namespace naming; rerank-only experiments reuse the namespace |
 | `unit/test_tokens.py` | Chunk and prompt tokenizer roles; spec parsing and fail-fast on a bad spec; provider defaults; HF tokenizer never truncates counts; `CHUNK_TOKENIZER`/`LLM_TOKENIZER`/`MAX_CORPUS_TOKENS` settings; production refuses a self-hosted LLM without `LLM_TOKENIZER` |
 | `unit/test_retriever.py` | Indexed text carries title and section path; keyword ranking and filtering; semantic hits fused and restricted ones dropped; rerank order and score floor; failed calls degrade instead of raising; no backend or no access returns nothing |
 | `unit/test_pinecone_store.py` | Against a fake Pinecone client: index created with integrated embedding and full-text search; index without `chunk_text` refused; incremental sync; unchanged corpus sends nothing; searches filter on allowed documents; rerank and disabled rerank; empty namespace refused |

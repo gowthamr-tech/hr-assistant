@@ -102,10 +102,11 @@ table piece) is atomic: it is never cut mid-row and never carried into another c
   that never repeats its topic words can still be found by them. A chunk never mixes two sections, so its
   locator stays exact.
 - **Sentence-bounded windows.** Section text is split into lines and sentences and packed into windows of
-  about `TARGET_TOKENS = 384`, never more than `MAX_TOKENS = 480` (including the `## heading` prefix),
+  about `target_tokens = 384`, never more than `max_tokens = 480` (`ChunkConfig`, set with
+  `CHUNK_TARGET_TOKENS` / `CHUNK_MAX_TOKENS`; including the `## heading` prefix),
   counted with `CHUNK_TOKENIZER`: by default the `bge-reranker-v2-m3` tokenizer, since the reranker has the
   tightest input limit (1,024 tokens per query + document) of the models that read chunks. A single sentence longer than the budget is hard-split on words (`_hard_split`).
-- **Overlap.** Consecutive windows of the same section share up to `OVERLAP_TOKENS = 72` of trailing
+- **Overlap.** Consecutive windows of the same section share up to `overlap_tokens = 72` (`CHUNK_OVERLAP_TOKENS`) of trailing
   sentences (`_overlap_tail`), so a rule that straddles a window boundary is whole in at least one chunk.
   Overlap never crosses a section boundary, a page break, or a table.
 - **Tables** are whole units (see §5): long tables are split by rows with the header repeated, never
