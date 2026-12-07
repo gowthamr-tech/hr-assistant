@@ -97,7 +97,11 @@ class Settings:
     pinecone_region: str = "us-east-1"
     pinecone_embed_model: str = "llama-text-embed-v2"   # fixed once the index exists
     pinecone_rerank_model: str = "bge-reranker-v2-m3"   # empty disables reranking
-    pinecone_rerank_min_score: float = 0.1  # calibrated on bge-reranker-v2-m3: relevant >= 0.74, noise <= 0.11
+    # Absolute floor on the rerank score. On the 110-case golden set relevant chunks score as low as
+    # 0.000 with bge-reranker-v2-m3, so no floor separates them from noise (eval/EXPERIMENTS.md exp1).
+    pinecone_rerank_min_score: float = 0.1
+    # Keep only the best k reranked chunks before filling the corpus budget; 0 keeps them all.
+    retrieval_top_k: int = 0
     pinecone_timeout_s: float = 10.0
 
     @property
@@ -197,6 +201,7 @@ def load_settings() -> Settings:
         pinecone_embed_model=_env("PINECONE_EMBED_MODEL", "llama-text-embed-v2"),
         pinecone_rerank_model=_env("PINECONE_RERANK_MODEL", "bge-reranker-v2-m3"),
         pinecone_rerank_min_score=_env_num("PINECONE_RERANK_MIN_SCORE", "0.1", minimum=0),
+        retrieval_top_k=_env_num("RETRIEVAL_TOP_K", "0", int, minimum=0),
         pinecone_timeout_s=_env_num("PINECONE_TIMEOUT_S", "10", minimum=1),
     )
     validate_settings(settings)

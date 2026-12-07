@@ -53,6 +53,7 @@ All settings come from environment variables, loaded once by `config.get_setting
 | `PINECONE_CLOUD`, `PINECONE_REGION` | `aws`, `us-east-1` | used only when the index has to be created |
 | `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | integrated embedding; fixed once the index exists |
 | `PINECONE_RERANK_MODEL`, `PINECONE_RERANK_MIN_SCORE` | `bge-reranker-v2-m3`, `0.1` | reranking (empty model disables it); minimum rerank score kept |
+| `RETRIEVAL_TOP_K` | `0` | send at most the best k reranked chunks (0: no rank cut); applied before the diversity reorder |
 | `PINECONE_TIMEOUT_S` | `10` | Pinecone request timeout |
 | `LOG_LEVEL`, `LOG_FILE` | `INFO`, — | logging |
 

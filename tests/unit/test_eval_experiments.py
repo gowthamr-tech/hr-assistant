@@ -10,7 +10,7 @@ from tests.conftest import make_settings
 
 def args(**kw):
     base = dict(experiment="", no_sync=False, chunk_target=None, chunk_max=None, chunk_overlap=None,
-                chunk_tokenizer="", rerank_model=None, rerank_min_score=None)
+                chunk_tokenizer="", rerank_model=None, rerank_min_score=None, top_k=None)
     return Namespace(**{**base, **kw})
 
 
@@ -51,3 +51,10 @@ def test_rerank_only_experiment_needs_no_new_namespace(settings):
 def test_invalid_chunk_combination_is_refused(settings):
     with pytest.raises(ValueError):
         apply_experiment(settings, args(experiment="bad", chunk_target=300, chunk_overlap=300))
+
+
+def test_top_k_override(settings):
+    assert apply_experiment(settings, args(top_k=5)).retrieval_top_k == 5
+    assert apply_experiment(settings, args(top_k=0)).retrieval_top_k == 0
+    with pytest.raises(ValueError, match="--top-k"):
+        apply_experiment(settings, args(top_k=-1))

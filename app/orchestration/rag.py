@@ -67,10 +67,14 @@ class FactSet:
 
 
 class RagEngine:
-    def __init__(self, kb: KnowledgeBase, llm: Optional[LLMClient], max_corpus_tokens: int) -> None:
+    def __init__(self, kb: KnowledgeBase, llm: Optional[LLMClient], max_corpus_tokens: int,
+                 top_k: int = 0) -> None:
+        if top_k < 0:
+            raise ValueError(f"top_k must be >= 0, got {top_k}")
         self.kb = kb
         self.llm = llm
         self.max_corpus_tokens = max_corpus_tokens
+        self.top_k = top_k  # 0: no rank cut, only the score floor and the budget limit the sources
 
     # ------------------------------------------------------------------ retrieval
     def select_sources(self, requester: Employee, queries: list[str], reference_date: date,
@@ -80,6 +84,11 @@ class RagEngine:
         if include_future:
             allowed |= {d.doc_id for d in upcoming_docs(docs, requester, reference_date)}
         ranked = self.kb.retriever.search(queries, allowed, question=question)
+        if self.top_k:
+            # Cut by rank before the diversity reorder below: the reranker decides which chunks
+            # are sent, diversity only their order. Cutting after it would send the best chunk of
+            # k different documents, which with a low floor is mostly noise.
+            ranked = ranked[:self.top_k]
 
         # Diversity first: the best chunk of each document, then further chunks by score.
         # Precedence only works if competing documents are all in front of the extractor.

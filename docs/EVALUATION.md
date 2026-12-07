@@ -58,7 +58,7 @@ with flags, and runs against its own Pinecone namespace so the app's index is ne
 ```bash
 python eval/run.py --mode retrieval --experiment t256 \
     --chunk-target 256 --chunk-max 320 --chunk-overlap 48      # also: --chunk-tokenizer,
-                                                               # --rerank-model, --rerank-min-score
+                                                               # --rerank-model, --rerank-min-score, --top-k
 python eval/run.py --mode retrieval --experiment t256 --drop-namespace   # empty it afterwards
 ```
 

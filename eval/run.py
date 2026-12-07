@@ -140,7 +140,7 @@ def run_case(case, mode: str, kb, rec: Recorder, db_path: str, today: date) -> d
         try:
             if mode == "retrieval":
                 ref = date.fromisoformat(case.reference_date) if case.reference_date else today
-                RagEngine(kb, None, STATE.settings.max_corpus_tokens).select_sources(
+                RagEngine(kb, None, STATE.settings.max_corpus_tokens, STATE.settings.retrieval_top_k).select_sources(
                     requester, [case.question], ref, include_future=ref >= today, question=case.question)
             else:
                 session = f"eval-{case.id}-{uuid.uuid4().hex[:6]}"
@@ -223,7 +223,7 @@ def write_report(out_dir: Path, mode: str, summary: dict, records: list[dict], m
              f"namespace {meta['namespace']} · commit {meta['git_commit']}", "",
              f"Chunking {ch['target_tokens']}/{ch['max_tokens']}/{ch['overlap_tokens']} (target/max/overlap) "
              f"with {meta['chunk_tokenizer']} · rerank {meta['rerank_model'] or 'off'} (min {meta['rerank_min_score']}) "
-             f"· budget {meta['max_corpus_tokens']} {meta['llm_tokenizer']} tokens", "",
+             f"· top-k {meta.get('top_k') or 'off'} · budget {meta['max_corpus_tokens']} {meta['llm_tokenizer']} tokens", "",
              f"**{s['passed']}/{s['cases']} cases passed ({_pct(s['pass_rate'])})**, {s['errors']} errors", "",
              "| Metric | Value |", "|---|---|",
              f"| Retrieval recall (relevant docs sent to the LLM) | {_pct(ret['recall'])} |",
@@ -294,6 +294,10 @@ def apply_experiment(settings, args):
         changes["pinecone_rerank_model"] = args.rerank_model
     if args.rerank_min_score is not None:
         changes["pinecone_rerank_min_score"] = args.rerank_min_score
+    if args.top_k is not None:
+        if args.top_k < 0:
+            raise ValueError("--top-k must be >= 0 (0 disables the rank cut)")
+        changes["retrieval_top_k"] = args.top_k
     rechunks = "chunking" in changes or "chunk_tokenizer" in changes
     if rechunks and not args.experiment and not args.no_sync:
         raise ValueError("changing chunking would rewrite the app's namespace "
@@ -322,6 +326,7 @@ def main() -> int:
     exp.add_argument("--chunk-tokenizer", default="", help="e.g. tiktoken:cl100k_base or hf:<repo>")
     exp.add_argument("--rerank-model", default=None, help="Pinecone rerank model; empty string disables reranking")
     exp.add_argument("--rerank-min-score", type=float, help="drop reranked chunks scoring below this")
+    exp.add_argument("--top-k", type=int, help="send at most the best k reranked chunks (0: no rank cut)")
     exp.add_argument("--drop-namespace", action="store_true", help="empty the experiment namespace afterwards")
     args = ap.parse_args()
     if args.experiment and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", args.experiment):
@@ -398,7 +403,7 @@ def main() -> int:
             "experiment": args.experiment or None, "git_commit": git_commit(),
             "index": settings.pinecone_index, "namespace": settings.pinecone_namespace,
             "embed_model": settings.pinecone_embed_model, "rerank_model": settings.pinecone_rerank_model,
-            "rerank_min_score": settings.pinecone_rerank_min_score,
+            "rerank_min_score": settings.pinecone_rerank_min_score, "top_k": settings.retrieval_top_k,
             "chunking": settings.chunking.as_dict(), "chunk_tokenizer": settings.chunk_tokenizer,
             "llm_tokenizer": settings.llm_tokenizer, "max_corpus_tokens": settings.max_corpus_tokens,
             "chunks": len(kb.chunks)}

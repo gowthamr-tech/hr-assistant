@@ -153,12 +153,14 @@ table piece) is atomic: it is never cut mid-row and never carried into another c
      is within 0.12 of the best (`DENSE_MARGIN`).
    - The top 30 fused chunks (`RERANK_CANDIDATES`) are reranked against the user's question
      (`pc.inference.rerank`, default `bge-reranker-v2-m3`); only those scoring
-     ≥ `PINECONE_RERANK_MIN_SCORE` (default 0.1) are returned. Measured on this corpus, relevant chunks score
-     0.74–0.998 and unrelated ones ≤ 0.11, so an off-topic question retrieves nothing. An empty `PINECONE_RERANK_MODEL` disables reranking and
+     ≥ `PINECONE_RERANK_MIN_SCORE` (default 0.1) are returned. On the 110-case golden set relevant chunks
+     score as low as 0.000, so this floor drops some of them (see `eval/EXPERIMENTS.md`, exp1 and exp4). An empty `PINECONE_RERANK_MODEL` disables reranking and
      keeps the fused order.
    - A failed search or rerank call is logged as a warning and the remaining signals are used; retrieval
      doesn't raise. With no backend configured, it returns nothing (→ `no_answer`).
 3. **Select context.** `RagEngine.select_sources`:
+   - With `RETRIEVAL_TOP_K` > 0, only the best k reranked chunks are considered. The cut is by rank and
+     happens before the diversity step, so the reranker decides *which* chunks are sent.
    - The best chunk of every matching document comes first, then further chunks by score.
    - At most 24 chunks (`MAX_CHUNKS`) and 3 per document (`MAX_CHUNKS_PER_DOC`).
    - A chunk is added only if the rendered sources (`[S1] title | locator\n text`) still count

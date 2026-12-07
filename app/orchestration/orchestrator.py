@@ -97,7 +97,7 @@ class Orchestrator:
         self.kb = kb
         self.llm = llm
         self.settings = settings
-        self.rag = RagEngine(kb, llm, settings.max_corpus_tokens)
+        self.rag = RagEngine(kb, llm, settings.max_corpus_tokens, settings.retrieval_top_k)
         self.team = build_team([triage_agent.agent(), policy_agent.agent(self.rag), leave_agent.agent(),
                                 ticket_agent.agent(), movie_agent.agent()])
         self._executors = {**{n: leave_agent.execute for n in leave_agent.WRITE_TOOLS},
